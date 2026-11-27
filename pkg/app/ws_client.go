@@ -100,6 +100,8 @@ type WebsocketClient struct {
 	failCount           atomic.Int32              // Consecutive broadcast failure counter
 	lastPongAt          atomic.Int64              // Unix timestamp of last received pong
 	kicked              atomic.Bool               // Set on token revoke/rotate/update to immediately block further broadcasts
+	authMu              sync.Mutex                // Serializes Authorization handshake attempts on this connection
+	authenticated       atomic.Bool               // True once the connection has completed a single Authorization handshake
 	TokenID             int64                     // Bound Token ID // 绑定的令牌 ID
 	Scope               string                    // Token Scope // 令牌权限范围
 	Vaults              string                    // Restrict Vaults // 限制笔记库
@@ -108,7 +110,10 @@ type WebsocketClient struct {
 	ProtoVersion        int                       // Client-declared handshake protocol version, from URL query "pv"
 	PbEnabled           bool                      // Client's local protobufEnabled setting, from URL query "pb"
 	currentAction       string                    // Current action type being processed
-	remoteAddr          string                    // Client real IP address
+	remoteAddr          string                    // Client real IP address (snapshotted before HTTP upgrade handler returns)
+	reqClientType       string                    // Handshake x-client/client value (snapshotted before HTTP upgrade handler returns)
+	userAgent           string                    // Handshake User-Agent header (snapshotted before HTTP upgrade handler returns)
+	trans               ut.Translator             // Validator translator (snapshotted before HTTP upgrade handler returns)
 }
 
 // ClientName returns the client-reported name (e.g. "Mac", "Windows", "iPhone").
@@ -174,6 +179,16 @@ func (c *WebsocketClient) GetVaults() string {
 	return c.Vaults
 }
 
+// GetUser returns the authenticated user entity safely under infoMu.
+func (c *WebsocketClient) GetUser() *UserEntity {
+	if c == nil {
+		return nil
+	}
+	c.infoMu.RLock()
+	defer c.infoMu.RUnlock()
+	return c.User
+}
+
 // IsKicked reports whether the connection has been marked kicked due to token revocation/rotation.
 func (c *WebsocketClient) IsKicked() bool {
 	return c.kicked.Load()
@@ -191,10 +206,10 @@ func (c *WebsocketClient) Principal() Principal {
 		Vaults:     c.Vaults,
 		ClientType: c.clientType,
 	}
-	c.infoMu.RUnlock()
 	if c.User != nil {
 		p.UID = c.User.UID
 	}
+	c.infoMu.RUnlock()
 	return p
 }
 
@@ -213,10 +228,10 @@ func (c *WebsocketClient) ContextWithClient() context.Context {
 		Vaults:     c.Vaults,
 		ClientType: c.clientType,
 	}
-	c.infoMu.RUnlock()
 	if c.User != nil {
 		p.UID = c.User.UID
 	}
+	c.infoMu.RUnlock()
 	ctx = WithPrincipal(ctx, p)
 	return WithClientInfo(ctx, info)
 }
@@ -330,6 +345,18 @@ func (c *WebsocketClient) BindAndValidWithAction(action string, data []byte, obj
 	return c.validateStruct(obj)
 }
 
+func (c *WebsocketClient) translator() ut.Translator {
+	if c.trans != nil {
+		return c.trans
+	}
+	if c.Ctx != nil {
+		if trans, ok := c.Ctx.Value("trans").(ut.Translator); ok {
+			return trans
+		}
+	}
+	return nil
+}
+
 func (c *WebsocketClient) validateStruct(obj any) (bool, ValidErrors) {
 	validator := c.app.Validator()
 	if validator == nil {
@@ -338,12 +365,15 @@ func (c *WebsocketClient) validateStruct(obj any) (bool, ValidErrors) {
 	if err := validator.ValidateStruct(obj); err != nil {
 		var errs ValidErrors
 		if validationErrors, ok := err.(validatorV10.ValidationErrors); ok {
-			v := c.Ctx.Value("trans")
-			trans := v.(ut.Translator)
+			trans := c.translator()
 			for _, validationErr := range validationErrors {
+				msg := validationErr.Error()
+				if trans != nil {
+					msg = validationErr.Translate(trans)
+				}
 				errs = append(errs, &ValidError{
 					Key:     validationErr.Field(),
-					Message: validationErr.Translate(trans),
+					Message: msg,
 				})
 			}
 		}

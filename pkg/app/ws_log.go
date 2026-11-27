@@ -147,8 +147,8 @@ func printColoredLog(uid int64, action, traceID, vault, path string) {
 }
 
 func clientUIDString(c *WebsocketClient) string {
-	if c != nil && c.User != nil && c.User.ID != "" {
-		return c.User.ID
+	if user := c.GetUser(); user != nil && user.ID != "" {
+		return user.ID
 	}
 	return "Guest"
 }

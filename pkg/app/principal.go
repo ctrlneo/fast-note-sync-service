@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
@@ -27,8 +26,10 @@ func (p Principal) IsAuthenticated() bool {
 }
 
 // HasVaultRestriction reports whether this principal is restricted to a subset of vaults.
+// Matches util.VerifyVaultAccess semantics: only the exact empty string is unrestricted;
+// whitespace-only values remain restricted (fail-closed) to preserve legacy token behavior.
 func (p Principal) HasVaultRestriction() bool {
-	return strings.TrimSpace(p.Vaults) != ""
+	return p.Vaults != ""
 }
 
 // CanAccessVault reports whether the principal may access the named vault.

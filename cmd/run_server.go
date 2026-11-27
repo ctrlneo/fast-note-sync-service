@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	internalApp "github.com/haierkeys/fast-note-sync-service/internal/app"
@@ -217,6 +218,10 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 
 	// Start HTTP API server
 	// 启动 HTTP API 服务器
+	// Track HTTP server shutdowns so App.Shutdown only starts after in-flight REST/MCP
+	// handlers have finished draining (net/http.Server.Shutdown ignores hijacked WS conns).
+	var httpShutdownWg sync.WaitGroup
+
 	if httpAddr := appConfig.Server.HttpPort; len(httpAddr) > 0 {
 		s.logger.Warn("api_router", zap.String("config.server.HttpPort", appConfig.Server.HttpPort))
 		s.httpServer = &http.Server{
@@ -226,8 +231,10 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 			WriteTimeout:   time.Duration(appConfig.Server.WriteTimeout) * time.Second,
 			MaxHeaderBytes: 1 << 20,
 		}
+		httpShutdownWg.Add(1)
 		s.sc.Attach(func(done func(), closeSignal <-chan struct{}) {
 			defer done()
+			defer httpShutdownWg.Done()
 			errChan := make(chan error, 1)
 			go func() {
 				errChan <- s.httpServer.ListenAndServe()
@@ -262,8 +269,10 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 			MaxHeaderBytes: 1 << 20,
 		}
 
+		httpShutdownWg.Add(1)
 		s.sc.Attach(func(done func(), closeSignal <-chan struct{}) {
 			defer done()
+			defer httpShutdownWg.Done()
 			errChan := make(chan error, 1)
 			go func() {
 				errChan <- s.privateHttpServer.ListenAndServe()
@@ -299,8 +308,10 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 			MaxHeaderBytes: 1 << 20,
 		}
 
+		httpShutdownWg.Add(1)
 		s.sc.Attach(func(done func(), closeSignal <-chan struct{}) {
 			defer done()
+			defer httpShutdownWg.Done()
 			errChan := make(chan error, 1)
 			go func() {
 				errChan <- s.webGuiServer.ListenAndServe()
@@ -330,8 +341,10 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 			MaxHeaderBytes: 1 << 20,
 		}
 
+		httpShutdownWg.Add(1)
 		s.sc.Attach(func(done func(), closeSignal <-chan struct{}) {
 			defer done()
+			defer httpShutdownWg.Done()
 			errChan := make(chan error, 1)
 			go func() {
 				errChan <- s.shareServer.ListenAndServe()
@@ -355,6 +368,8 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 	s.sc.Attach(func(done func(), closeSignal <-chan struct{}) {
 		defer done()
 		<-closeSignal
+		// Drain in-flight HTTP handlers before closing App (dispatcher, worker pool, write queues, DB).
+		httpShutdownWg.Wait()
 		if s.app != nil {
 			// Use graceful shutdown with timeout
 			// 使用带超时的优雅关闭

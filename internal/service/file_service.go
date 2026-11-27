@@ -328,9 +328,7 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 			}
 
 			_ = s.CountSizeSum(context.Background(), vaultID, uid)
-			dispatchAsync(s.dispatcher, "file.sync_resource_fid", func(bgCtx context.Context) {
-				_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, nil, []int64{updated.ID})
-			})
+			_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, nil, []int64{updated.ID})
 			publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 			return &result{isNew: isNew, dto: s.domainToDTO(updated)}, nil
 		}
@@ -361,9 +359,7 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 		}
 
 		_ = s.CountSizeSum(context.Background(), vaultID, uid)
-		dispatchAsync(s.dispatcher, "file.sync_resource_fid", func(bgCtx context.Context) {
-			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, nil, []int64{created.ID})
-		})
+		_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, nil, []int64{created.ID})
 		publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 		return &result{isNew: isNew, dto: s.domainToDTO(created)}, nil
 	}
@@ -895,9 +891,7 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 		}
 
 		// 修正目录FID
-		dispatchAsync(s.dispatcher, "file.sync_resource_fid", func(bgCtx context.Context) {
-			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, nil, []int64{newFileCreated.ID})
-		})
+		_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, nil, []int64{newFileCreated.ID})
 		if err := s.folderService.CleanupEmptyAncestors(ctx, uid, vaultID, oldPath); err != nil {
 			zap.L().Warn("fileService.Rename: cleanup empty ancestor folders failed",
 				zap.Int64("uid", uid),

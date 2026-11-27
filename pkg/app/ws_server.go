@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	ut "github.com/go-playground/universal-translator"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"github.com/lxzan/gws"
 	"go.uber.org/zap"
@@ -118,16 +119,28 @@ func (w *WebsocketServer) Run() gin.HandlerFunc {
 		}
 
 		traceID := extractOrGenerateTraceID(c)
+		// Snapshot all HTTP upgrade attributes synchronously before Run returns and Gin recycles *gin.Context.
+		reqClientType := c.GetHeader("x-client")
+		if reqClientType == "" {
+			reqClientType = c.Query("client")
+		}
+		var trans ut.Translator
+		if v := c.Value("trans"); v != nil {
+			trans, _ = v.(ut.Translator)
+		}
 
 		client := &WebsocketClient{
-			conn:       socket,
-			done:       make(chan struct{}),
-			app:        w.app,
-			Server:     w,
-			Ctx:        c,
-			SF:         new(singleflight.Group),
-			StartTime:  timex.Now(),
-			remoteAddr: c.ClientIP(),
+			conn:          socket,
+			done:          make(chan struct{}),
+			app:           w.app,
+			Server:        w,
+			Ctx:           c.Copy(),
+			SF:            new(singleflight.Group),
+			StartTime:     timex.Now(),
+			remoteAddr:    c.ClientIP(),
+			reqClientType: reqClientType,
+			userAgent:     c.GetHeader("User-Agent"),
+			trans:         trans,
 		}
 
 		// Connection was just created and not yet published to other goroutines.
@@ -210,9 +223,9 @@ func (w *WebsocketServer) GetClients() []WSClientInfo {
 			TraceID:       c.TraceID,
 			TokenID:       c.TokenID,
 		}
-		if c.User != nil {
-			info.UID = c.User.ID
-			info.Nickname = c.User.Nickname
+		if user := c.GetUser(); user != nil {
+			info.UID = user.ID
+			info.Nickname = user.Nickname
 		}
 		clients = append(clients, info)
 	}
@@ -279,12 +292,16 @@ func (w *WebsocketServer) AddUserClient(c *WebsocketClient) ConnStorage {
 }
 
 func (w *WebsocketServer) RemoveUserClient(c *WebsocketClient) {
+	user := c.GetUser()
+	if user == nil {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if clients, ok := w.userClients[c.User.ID]; ok {
+	if clients, ok := w.userClients[user.ID]; ok {
 		delete(clients, c.conn)
 		if len(clients) == 0 {
-			delete(w.userClients, c.User.ID)
+			delete(w.userClients, user.ID)
 		}
 	}
 	log(LogInfo, "WS Client Remove", zap.Int("userCount", len(w.clients)))

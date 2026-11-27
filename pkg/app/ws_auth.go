@@ -10,7 +10,20 @@ import (
 )
 
 // Authorization handles the initial WebSocket authentication handshake and v1/v2 negotiation.
+// Each connection permits at most one successful Authorization handshake (re-auth is rejected).
 func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessage) {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+
+	if c.authenticated.Load() {
+		log(LogWarn, "WS Authorization rejected: connection already authenticated", zap.String("traceID", c.TraceID))
+		c.ToResponse(code.ErrorInvalidUserAuthToken.WithDetails("Connection already authenticated"), "Authorization")
+		if c.conn != nil {
+			_ = c.conn.WriteClose(1000, []byte("AlreadyAuthenticated"))
+		}
+		return
+	}
+
 	secretKey := w.app.GetAuthTokenKey()
 	user, err := ParseTokenWithKey(string(msg.Data), secretKey)
 	if err != nil {
@@ -21,7 +34,9 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 			c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
 		}
 		time.Sleep(2 * time.Second)
-		_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		if c.conn != nil {
+			_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		}
 		return
 	}
 
@@ -30,7 +45,9 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 		log(LogError, "WS Authorization FAILD", zap.Error(err))
 		c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
 		time.Sleep(2 * time.Second)
-		_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		if c.conn != nil {
+			_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		}
 		return
 	}
 
@@ -38,15 +55,25 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 	// invalidates this in-flight handshake at registration time.
 	authEpoch := w.authEpoch.Load()
 
+	var scope, vaults string
 	if w.tokenVerifyHandler != nil {
-		reqClientType := c.Ctx.GetHeader("x-client")
-		if reqClientType == "" {
-			reqClientType = c.Ctx.Query("client")
+		reqClientType := c.reqClientType
+		if reqClientType == "" && c.Ctx != nil {
+			reqClientType = c.Ctx.GetHeader("x-client")
+			if reqClientType == "" {
+				reqClientType = c.Ctx.Query("client")
+			}
 		}
-		reqUserAgent := c.Ctx.GetHeader("User-Agent")
-		reqIP := c.Ctx.ClientIP()
+		reqUserAgent := c.userAgent
+		if reqUserAgent == "" && c.Ctx != nil {
+			reqUserAgent = c.Ctx.GetHeader("User-Agent")
+		}
+		reqIP := c.remoteAddr
+		if reqIP == "" && c.Ctx != nil {
+			reqIP = c.Ctx.ClientIP()
+		}
 
-		scope, vaults, err := w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce, reqClientType, c.ClientName(), c.ClientVersion(), reqUserAgent, reqIP)
+		scope, vaults, err = w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce, reqClientType, c.ClientName(), c.ClientVersion(), reqUserAgent, reqIP)
 		if err != nil {
 			log(LogError, "WS Authorization FAILD: Token verify failed", zap.Error(err))
 			if appErr, ok := err.(*code.Code); ok {
@@ -55,13 +82,11 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 				c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
 			}
 			time.Sleep(2 * time.Second)
-			_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+			if c.conn != nil {
+				_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+			}
 			return
 		}
-		c.infoMu.Lock()
-		c.Scope = scope
-		c.Vaults = vaults
-		c.infoMu.Unlock()
 	}
 
 	userSelect, err := w.userVerifyHandler(c, uid)
@@ -73,19 +98,18 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 			c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
 		}
 		time.Sleep(2 * time.Second)
-		_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		if c.conn != nil {
+			_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		}
 		return
 	}
 
 	user.Nickname = userSelect.Nickname
-	c.TokenID = user.TokenID
 
-	log(LogInfo, "WS Authorization", zap.String("uid", user.ID), zap.String("Nickname", user.Nickname), zap.Int64("TokenID", c.TokenID))
-	c.User = user
-	userClients, registered := w.addUserClientIfAuthCurrent(c, authEpoch)
+	log(LogInfo, "WS Authorization", zap.String("uid", user.ID), zap.String("Nickname", user.Nickname), zap.Int64("TokenID", user.TokenID))
+	userClients, userClientCount, registered := w.registerAuthenticatedClient(c, user, scope, vaults, authEpoch)
 	if !registered {
-		c.User = nil
-		log(LogWarn, "WS Authorization rejected due to concurrent token policy update", zap.String("uid", user.ID), zap.Int64("TokenID", c.TokenID))
+		log(LogWarn, "WS Authorization rejected due to concurrent token policy update or closed connection", zap.String("uid", user.ID), zap.Int64("TokenID", user.TokenID))
 		c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
 		if c.conn != nil {
 			_ = c.conn.WriteClose(1000, []byte("TokenPolicyUpdated"))
@@ -120,7 +144,7 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 		c.setUseProtobuf(protobufAck)
 	}
 
-	log(LogInfo, "WS User Enter", zap.String("uid", c.User.ID), zap.String("Nickname", c.User.Nickname), zap.Int("Count", len(c.UserClients)))
+	log(LogInfo, "WS User Enter", zap.String("uid", user.ID), zap.String("Nickname", user.Nickname), zap.Int("Count", userClientCount))
 	go c.PingLoop(w.config.PingInterval)
 }
 
@@ -166,14 +190,43 @@ func (w *WebsocketServer) ClientInfo(c *WebsocketClient, msg *WebSocketMessage) 
 	c.ToResponse(code.Success.WithData(checkVersionInfo), "ClientInfo")
 }
 
+// registerAuthenticatedClient atomically publishes the client's identity/policy and registers
+// it in w.userClients only if authEpoch is unchanged and the connection is still active.
+func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *UserEntity, scope, vaults string, expectedEpoch uint64) (ConnStorage, int, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.authEpoch.Load() != expectedEpoch || c.authenticated.Load() {
+		return nil, 0, false
+	}
+	if c.WsCtx != nil && c.WsCtx.Err() != nil {
+		return nil, 0, false
+	}
+
+	c.infoMu.Lock()
+	c.User = user
+	c.TokenID = user.TokenID
+	c.Scope = scope
+	c.Vaults = vaults
+	c.infoMu.Unlock()
+	c.authenticated.Store(true)
+
+	uid := user.ID
+	if _, ok := w.userClients[uid]; !ok {
+		w.userClients[uid] = make(ConnStorage)
+	}
+	w.userClients[uid][c.conn] = c
+	return w.userClients[uid], len(w.userClients[uid]), true
+}
+
 // addUserClientIfAuthCurrent registers c only if no token policy update/kick occurred
 // since expectedEpoch was captured prior to reading the token from storage.
 func (w *WebsocketServer) addUserClientIfAuthCurrent(c *WebsocketClient, expectedEpoch uint64) (ConnStorage, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.authEpoch.Load() != expectedEpoch {
+	if w.authEpoch.Load() != expectedEpoch || c.authenticated.Load() {
 		return nil, false
 	}
+	c.authenticated.Store(true)
 	uid := c.User.ID
 	if _, ok := w.userClients[uid]; !ok {
 		w.userClients[uid] = make(ConnStorage)

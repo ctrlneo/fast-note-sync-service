@@ -20,7 +20,7 @@ func (c *WebsocketClient) BroadcastResponse(code *code.Code, options ...any) {
 		actionType = options[1].(string)
 	}
 
-	if len(c.UserClients) <= 0 {
+	if c.Server == nil {
 		return
 	}
 
@@ -168,7 +168,7 @@ func (w *WebsocketServer) BroadcastClientInfo() {
 	w.mu.RUnlock()
 
 	for _, c := range clients {
-		if c.User == nil {
+		if c.GetUser() == nil {
 			continue
 		}
 		checkVersionInfo := w.app.CheckVersion(c.ClientVersion())

@@ -388,9 +388,7 @@ func (s *noteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, 
 	}
 
 	vaultID := history.VaultID
-	dispatchAsync(s.dispatcher, "note_history.sync_resource_fid", func(bgCtx context.Context) {
-		_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{updated.ID}, nil)
-	})
+	_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{updated.ID}, nil)
 	_ = s.noteService.CountSizeSum(context.Background(), vaultID, uid)
 	dispatchAsync(s.dispatcher, "note_history.update_note_links", func(bgCtx context.Context) {
 		s.noteService.UpdateNoteLinks(bgCtx, updated.ID, updated.Content, vaultID, uid)

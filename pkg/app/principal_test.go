@@ -41,6 +41,12 @@ func TestPrincipal_CanAndVaultAccess(t *testing.T) {
 	assert.True(t, webguiLogin.IsWebGUILoginToken())
 	assert.False(t, webguiLogin.HasVaultRestriction())
 	assert.True(t, webguiLogin.CanAccessVault("any-vault"))
+
+	// Regression: whitespace-only Vaults must remain restricted (fail-closed), matching util.VerifyVaultAccess.
+	whitespaceVaults := Principal{UID: 1, Vaults: "   "}
+	assert.True(t, whitespaceVaults.HasVaultRestriction())
+	assert.False(t, whitespaceVaults.CanAccessVault("work"))
+	assert.False(t, whitespaceVaults.CanAccessVault(""))
 }
 
 func TestPrincipal_ContextAndGinRoundTrip(t *testing.T) {

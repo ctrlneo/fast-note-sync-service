@@ -73,4 +73,46 @@ func TestShouldReceiveBroadcast_EnforcesVaultAndReadScope(t *testing.T) {
 	freshEpoch := wss.authEpoch.Load()
 	_, ok = wss.addUserClientIfAuthCurrent(inFlightClient, freshEpoch)
 	assert.True(t, ok)
+
+	// Re-authenticating an already-authenticated connection as another user must be rejected
+	// so it can never remain in User 1's broadcast pool under User 2's credentials.
+	user2 := &UserEntity{UID: 2, TokenID: 99}
+	user2.ID = "2"
+	_, _, reauthOK := wss.registerAuthenticatedClient(inFlightClient, user2, "", "", wss.authEpoch.Load())
+	assert.False(t, reauthOK, "re-authentication on an already authenticated connection must fail")
+	assert.Equal(t, int64(1), inFlightClient.Principal().UID)
+	assert.Empty(t, wss.userClients["2"])
+}
+
+func TestWebsocketClient_RegisterAuthenticatedClient_AtomicAndSingleShot(t *testing.T) {
+	wss := &WebsocketServer{
+		userClients: make(map[string]ConnStorage),
+	}
+	client := &WebsocketClient{}
+	client.initContext("trace-auth-1")
+	defer client.cancelContext()
+
+	userA := &UserEntity{UID: 10, TokenID: 100}
+	userA.ID = "10"
+	_, count, ok := wss.registerAuthenticatedClient(client, userA, "p:ws f:note_r", "vault-a", wss.authEpoch.Load())
+	assert.True(t, ok)
+	assert.Equal(t, 1, count)
+	assert.Equal(t, int64(10), client.Principal().UID)
+	assert.Equal(t, "vault-a", client.Principal().Vaults)
+
+	// Second attempt on same connection must fail and leave userA's policy untouched.
+	userB := &UserEntity{UID: 20, TokenID: 200}
+	userB.ID = "20"
+	_, _, ok = wss.registerAuthenticatedClient(client, userB, "", "", wss.authEpoch.Load())
+	assert.False(t, ok)
+	assert.Equal(t, int64(10), client.Principal().UID)
+	assert.Equal(t, "vault-a", client.Principal().Vaults)
+	assert.Nil(t, wss.userClients["20"])
+
+	// Closed connection cannot register even with a current epoch.
+	closedClient := &WebsocketClient{}
+	closedClient.initContext("trace-closed")
+	closedClient.cancelContext()
+	_, _, ok = wss.registerAuthenticatedClient(closedClient, userB, "", "", wss.authEpoch.Load())
+	assert.False(t, ok)
 }

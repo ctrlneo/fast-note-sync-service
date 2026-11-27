@@ -47,14 +47,14 @@ func (w *WebsocketServer) OnClose(conn *gws.Conn, err error) {
 		logLevel = LogError
 	}
 
-	if c.User != nil {
+	if user := c.GetUser(); user != nil {
 		select {
 		case c.done <- struct{}{}:
 		default:
 		}
-		log(logLevel, "WS User Leave", zap.String("uid", c.User.ID), zap.String("traceID", c.TraceID), zap.Error(err))
+		log(logLevel, "WS User Leave", zap.String("uid", user.ID), zap.String("traceID", c.TraceID), zap.Error(err))
 		w.RemoveUserClient(c)
-		w.cleanupStaleSessions(c.User.ID, 10*time.Minute)
+		w.cleanupStaleSessions(user.ID, 10*time.Minute)
 	} else {
 		log(logLevel, "WS Client Leave (Unauth)", zap.String("traceID", c.TraceID), zap.Error(err))
 	}
@@ -129,7 +129,7 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 	copy(payloadCopy, payload)
 
 	if handler, ok := w.binaryHandlers[prefix]; ok {
-		if c.User == nil || c.User.UID <= 0 {
+		if !c.Principal().IsAuthenticated() {
 			log(LogWarn, "WS OnMessage Binary Unauthenticated", zap.String("prefix", prefix))
 			c.ToResponse(code.ErrorNotUserAuthToken)
 			return

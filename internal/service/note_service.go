@@ -468,9 +468,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, cType, cName, cVer, updated.Size)
 			}
 
-			dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
-				_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{updated.ID}, nil)
-			})
+			_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{updated.ID}, nil)
 			_ = s.CountSizeSum(context.Background(), vaultID, uid)
 			dispatchAsync(s.dispatcher, "note.update_links", func(bgCtx context.Context) {
 				s.UpdateNoteLinks(bgCtx, updated.ID, params.Content, vaultID, uid)
@@ -509,9 +507,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionCreate, "", created.Path, created.PathHash, cType, cName, cVer, created.Size)
 		}
 
-		dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
-			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{created.ID}, nil)
-		})
+		_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{created.ID}, nil)
 		_ = s.CountSizeSum(context.Background(), vaultID, uid)
 		dispatchAsync(s.dispatcher, "note.update_links", func(bgCtx context.Context) {
 			s.UpdateNoteLinks(bgCtx, created.ID, params.Content, vaultID, uid)
@@ -635,9 +631,7 @@ func (s *noteService) Restore(ctx context.Context, uid int64, params *dto.NoteRe
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
-	dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
-		_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{updated.ID}, nil)
-	})
+	_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{updated.ID}, nil)
 	_ = s.CountSizeSum(context.Background(), vaultID, uid)
 	dispatchAsync(s.dispatcher, "note.update_links", func(bgCtx context.Context) {
 		s.UpdateNoteLinks(bgCtx, updated.ID, updated.Content, vaultID, uid)
@@ -769,9 +763,7 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionRename, "path", newNoteCreated.Path, newNoteCreated.PathHash, cType, cName, cVer, newNoteCreated.Size)
 		}
 
-		dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
-			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{newNoteCreated.ID}, nil)
-		})
+		_ = s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{newNoteCreated.ID}, nil)
 		if err := s.folderService.CleanupEmptyAncestors(ctx, uid, vaultID, oldPath); err != nil {
 			zap.L().Warn("noteService.Rename: cleanup empty ancestor folders failed",
 				zap.Int64("uid", uid),
