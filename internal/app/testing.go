@@ -3,6 +3,7 @@
 package app
 
 import (
+	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
@@ -17,6 +18,12 @@ func NewTestApp(svcs *Services, dbs ...*gorm.DB) *App {
 	var db *gorm.DB
 	if len(dbs) > 0 {
 		db = dbs[0]
+	}
+	if svcs == nil {
+		svcs = &Services{}
+	}
+	if svcs.AdminService == nil {
+		svcs.AdminService = service.NewAdminService(zap.NewNop())
 	}
 
 	return &App{

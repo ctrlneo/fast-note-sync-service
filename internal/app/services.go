@@ -27,6 +27,7 @@ type Services struct {
 	CloudflareService  service.CloudflareService
 	SyncLogService     service.SyncLogService
 	OIDCService        service.OIDCService
+	AdminService       service.AdminService
 }
 
 // initServices initializes all services
@@ -105,6 +106,7 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	s.ShareService = service.NewShareService(repos.ShareRepo, infra.TokenManager, repos.NoteRepo, repos.FileRepo, repos.VaultRepo, logger, svcConfig)
 	s.NoteLinkService = service.NewNoteLinkService(repos.NoteLinkRepo, repos.NoteRepo, s.VaultService)
 	s.CloudflareService = service.NewCloudflareService(logger)
+	s.AdminService = service.NewAdminService(logger)
 
 	return s
 }
