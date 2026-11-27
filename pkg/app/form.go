@@ -2,8 +2,10 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
@@ -13,6 +15,20 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/haierkeys/fast-note-sync-service/pkg/json"
 )
+
+// MaxJSONBodyBytes caps JSON request body reads for parameter inspection and binding
+// to prevent unbounded memory allocation on oversized JSON payloads.
+const MaxJSONBodyBytes int64 = 16 << 20 // 16 MiB
+
+type oversizedBodyReader struct {
+	limit int64
+}
+
+func (r *oversizedBodyReader) Read([]byte) (int, error) {
+	return 0, &http.MaxBytesError{Limit: r.limit}
+}
+
+func (r *oversizedBodyReader) Close() error { return nil }
 
 type ValidError struct {
 	Key     string
@@ -75,11 +91,25 @@ func (v ValidErrors) MapsToString() string {
 func BindAndValid(c *gin.Context, obj interface{}) (bool, ValidErrors) {
 	var errs ValidErrors
 
+	if c.Request != nil && c.Request.Body != nil && strings.Contains(c.ContentType(), "application/json") {
+		if _, alreadyOversized := c.Request.Body.(*oversizedBodyReader); !alreadyOversized {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxJSONBodyBytes)
+		}
+	}
+
 	// Use global validator for validation
 	// 使用全局验证器进行验证
 	if err := c.ShouldBind(obj); err != nil {
 		// If verification fails, check error type
 		// 如果验证失败，检查错误类型
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			errs = append(errs, &ValidError{
+				Key:     "body",
+				Message: "request body too large",
+			})
+			return false, errs
+		}
 		if validationErrors, ok := err.(validator.ValidationErrors); ok {
 			// Get translator
 			// 获取翻译器
@@ -170,8 +200,16 @@ func RequestParamValues(c *gin.Context, key string) []string {
 	}
 
 	if c.Request != nil && strings.Contains(ct, "application/json") && c.Request.Body != nil {
-		bodyBytes, err := io.ReadAll(c.Request.Body)
+		origBody := c.Request.Body
+		bodyBytes, err := io.ReadAll(io.LimitReader(origBody, MaxJSONBodyBytes+1))
 		if err == nil {
+			if int64(len(bodyBytes)) > MaxJSONBodyBytes {
+				// Fail-closed: replace the body with an oversized reader so downstream
+				// binding refuses the payload instead of bypassing vault inspection.
+				_ = origBody.Close()
+				c.Request.Body = &oversizedBodyReader{limit: MaxJSONBodyBytes}
+				return values
+			}
 			c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 			var bodyObj map[string]interface{}
 			if err := json.Unmarshal(bodyBytes, &bodyObj); err == nil {

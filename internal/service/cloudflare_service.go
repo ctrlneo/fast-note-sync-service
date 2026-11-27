@@ -1,20 +1,15 @@
 package service
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
-	"time"
 
-	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
 	"go.uber.org/zap"
 )
@@ -65,11 +60,11 @@ func (s *cloudflareService) Start(ctx context.Context, token string, logEnabled 
 
 	s.logger.Info("Starting Cloudflare Tunnel service...")
 
-	// Ensure binary exists
-	// 确保二进制文件存在
-	binPath, err := s.DownloadBinary()
-	if err != nil {
-		return err
+	// Ensure binary exists locally (automatic download is disabled)
+	// 仅检查本地二进制是否存在（已禁用自动下载）
+	binPath := s.binaryPath()
+	if _, err := os.Stat(binPath); err != nil {
+		return fmt.Errorf("cloudflared binary not found at %s (automatic download is disabled; please install cloudflared manually)", binPath)
 	}
 
 	s.wg.Add(1)
@@ -83,107 +78,11 @@ func (s *cloudflareService) Start(ctx context.Context, token string, logEnabled 
 	return nil
 }
 
-// DownloadBinary implements active download logic
-// DownloadBinary 实现主动下载逻辑
+// DownloadBinary is disabled in this self-hosted fork to prevent unverified external binary downloads.
+// DownloadBinary 在独立维护分支中已禁用，避免从外网拉取未经校验的可执行文件。
 func (s *cloudflareService) DownloadBinary() (string, error) {
-	storageDir := "storage/cloudflared_tunnel"
-	if err := os.MkdirAll(storageDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create storage directory: %w", err)
-	}
-
-	ext := ""
-	if runtime.GOOS == "windows" {
-		ext = ".exe"
-	}
-
-	goos := runtime.GOOS
-	goarch := runtime.GOARCH
-	fileName := fmt.Sprintf("cloudflared-%s-%s%s", goos, goarch, ext)
-	binPath := filepath.Join(storageDir, fileName)
-
-	// If file already exists and is executable
-	// 如果文件已存在且可执行
-	if _, err := os.Stat(binPath); err == nil {
-		return binPath, nil
-	}
-
-	// Construct download URL
-	// 构造下载链接
-	var downloadURL string
-	isTarGz := false
-
-	// Try to get the latest release tag for direct stable download link
-	// 尝试获取最新发布标签以构建稳定的直接下载链接
-	tag, err := s.getLatestReleaseTag()
-	if err == nil && tag != "" {
-		s.logger.Info("Found latest cloudflared release tag", zap.String("tag", tag))
-		if goos == "darwin" {
-			downloadURL = fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/download/%s/cloudflared-darwin-%s.tgz", tag, goarch)
-			isTarGz = true
-		} else {
-			downloadURL = fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/download/%s/%s", tag, fileName)
-		}
-	} else {
-		s.logger.Warn("Failed to get latest release tag, fallback to latest download link", zap.Error(err))
-		if goos == "darwin" {
-			downloadURL = fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-%s.tgz", goarch)
-			isTarGz = true
-		} else {
-			downloadURL = "https://github.com/cloudflare/cloudflared/releases/latest/download/" + fileName
-		}
-	}
-
-	s.logger.Info("Cloudflared binary not found, attempting to download...", zap.String("url", downloadURL))
-
-	// Execute download
-	// 执行下载
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Get(downloadURL)
-	if err != nil {
-		if code.GetGlobalDefaultLang() == "zh_cn" {
-			return "", fmt.Errorf("下载失败:\n%v。 \n[💡 建议] 请手动下载: %s \n并放置于: %s", err, downloadURL, storageDir)
-		}
-		return "", fmt.Errorf("download failed:\n%v. \n[💡 Suggestion] Please manually download from: %s \nAnd place it in: %s", err, downloadURL, storageDir)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		if code.GetGlobalDefaultLang() == "zh_cn" {
-			return "", fmt.Errorf("下载服务器返回状态 %s。 \n[💡 建议] 请手动下载: \n %s \n并放置于: %s", resp.Status, downloadURL, storageDir)
-		}
-		return "", fmt.Errorf("download server returned %s. \n[💡 Suggestion] Please manually download from:\n %s \nAnd place it in: %s", resp.Status, downloadURL, storageDir)
-	}
-
-	if isTarGz {
-		// Extract tar.gz content directly to binPath
-		// 将 tar.gz 内容直接解压到 binPath
-		if err := extractTarGz(resp.Body, binPath); err != nil {
-			return "", fmt.Errorf("failed to extract tar.gz: %w", err)
-		}
-	} else {
-		// Save to file
-		// 保存到文件
-		out, err := os.Create(binPath)
-		if err != nil {
-			return "", fmt.Errorf("failed to create binary file: %w", err)
-		}
-		defer out.Close()
-
-		if _, err = io.Copy(out, resp.Body); err != nil {
-			return "", fmt.Errorf("failed to save binary: %w", err)
-		}
-	}
-
-	// Grant execution permission (Unix)
-	// 赋予执行权限 (Unix)
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(binPath, 0755); err != nil {
-			return "", err
-		}
-	}
-
-	s.logger.Info("Cloudflared binary downloaded successfully", zap.String("path", binPath))
-	return binPath, nil
+	s.logger.Warn("CloudflareService.DownloadBinary blocked: automatic cloudflared download is disabled")
+	return "", fmt.Errorf("automatic cloudflared binary download is disabled; please install cloudflared manually")
 }
 
 // runTunnelProcess runs external process
@@ -266,85 +165,19 @@ func (s *cloudflareService) TunnelURL() string {
 	return s.url
 }
 
-// extractTarGz extracts the cloudflared binary from tar.gz stream and writes to destPath
-// extractTarGz 从 tar.gz 流中解压出 cloudflared 二进制并写入 destPath
-func extractTarGz(gzipStream io.Reader, destPath string) error {
-	uncompressedStream, err := gzip.NewReader(gzipStream)
-	if err != nil {
-		return fmt.Errorf("NewReader failed: %w", err)
-	}
-	defer uncompressedStream.Close()
-
-	tarReader := tar.NewReader(uncompressedStream)
-
-	for {
-		header, err := tarReader.Next()
-		if err == io.EOF {
-			break // End of tar archive
-		}
-		if err != nil {
-			return fmt.Errorf("Next() failed: %w", err)
-		}
-
-		if filepath.Base(header.Name) == "cloudflared" {
-			outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, header.FileInfo().Mode())
-			if err != nil {
-				return fmt.Errorf("OpenFile failed: %w", err)
-			}
-			defer outFile.Close()
-			if _, err := io.Copy(outFile, tarReader); err != nil {
-				return fmt.Errorf("io.Copy failed: %w", err)
-			}
-			return nil
-		}
-	}
-	return fmt.Errorf("cloudflared binary not found in the archive")
-}
-
-// getLatestReleaseTag gets the latest release tag name of cloudflared from GitHub redirect
-// getLatestReleaseTag 从 GitHub 重定向响应中获取最新的 cloudflared 发布标签名称
-func (s *cloudflareService) getLatestReleaseTag() (string, error) {
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-		Timeout: 10 * time.Second,
-	}
-
-	resp, err := client.Head("https://github.com/cloudflare/cloudflared/releases/latest")
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently {
-		return "", fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	location := resp.Header.Get("Location")
-	if location == "" {
-		return "", fmt.Errorf("location header not found")
-	}
-
-	// Example: https://github.com/cloudflare/cloudflared/releases/tag/2026.5.2
-	_, version := filepath.Split(location)
-	if version == "" {
-		return "", fmt.Errorf("invalid location format: %s", location)
-	}
-
-	return version, nil
-}
-
-// IsBinaryExist checks if the cloudflared binary exists on the disk
-// IsBinaryExist 检查本地是否存在 cloudflared 隧道二进制程序
-func (s *cloudflareService) IsBinaryExist() bool {
+func (s *cloudflareService) binaryPath() string {
 	storageDir := "storage/cloudflared_tunnel"
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
 	fileName := fmt.Sprintf("cloudflared-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
-	binPath := filepath.Join(storageDir, fileName)
-	_, err := os.Stat(binPath)
+	return filepath.Join(storageDir, fileName)
+}
+
+// IsBinaryExist checks if the cloudflared binary exists on the disk
+// IsBinaryExist 检查本地是否存在 cloudflared 隧道二进制程序
+func (s *cloudflareService) IsBinaryExist() bool {
+	_, err := os.Stat(s.binaryPath())
 	return err == nil
 }

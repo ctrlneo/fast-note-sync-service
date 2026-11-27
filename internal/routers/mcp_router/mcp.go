@@ -278,7 +278,17 @@ func configlessOAuthDefaults() config.OAuthConfig {
 	return cfg
 }
 
+// maxMCPRequestBodyBytes bounds MCP HTTP POST request bodies to prevent memory exhaustion DoS.
+const maxMCPRequestBodyBytes int64 = 16 << 20 // 16 MiB
+
+func limitMCPRequestBody(c *gin.Context) {
+	if c.Request != nil && c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxMCPRequestBodyBytes)
+	}
+}
+
 func (h *MCPHandler) HandleMessage(c *gin.Context) {
+	limitMCPRequestBody(c)
 	ctx := injectMCPPrincipal(c)
 	h.sseServer.MessageHandler().ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
@@ -305,6 +315,7 @@ func (h *MCPHandler) HandleMessage(c *gin.Context) {
 // 缓冲响应，若 body 表明会话无效/已终止，则改为返回 JSON-RPC 错误，让符合规范的
 // MCP 客户端可以重新 initialize 并重试。GET/DELETE 请求保持原始 404 语义。
 func (h *MCPHandler) HandleStreamableHTTP(c *gin.Context) {
+	limitMCPRequestBody(c)
 	ctx := injectMCPPrincipal(c)
 
 	if c.Request.Method == http.MethodPost && c.GetHeader(HeaderKeySessionID) == "" {

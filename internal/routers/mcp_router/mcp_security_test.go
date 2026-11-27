@@ -1,9 +1,15 @@
 package mcp_router
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -33,4 +39,18 @@ func TestMCPAuthAndPermissionsFailClosed(t *testing.T) {
 	ctxVault := context.WithValue(ctxValid, "vaults", "work")
 	assert.NoError(t, checkVaultAccess(ctxVault, "work"))
 	assert.Error(t, checkVaultAccess(ctxVault, "private"))
+}
+
+func TestLimitMCPRequestBody_RejectsOversizedPayload(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+
+	oversized := bytes.Repeat([]byte("x"), int(maxMCPRequestBodyBytes)+128)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/mcp", bytes.NewReader(oversized))
+
+	limitMCPRequestBody(c)
+	_, err := io.ReadAll(c.Request.Body)
+	var maxBytesErr *http.MaxBytesError
+	assert.True(t, errors.As(err, &maxBytesErr), "expected http.MaxBytesError, got %v", err)
 }

@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
-	"go.uber.org/zap"
 )
 
 // GetSystemInfo retrieves system monitoring information (requires admin privileges)
@@ -144,13 +143,12 @@ func (h *AdminControlHandler) KickWSClient(c *gin.Context) {
 	response.ToResponse(code.Success.WithDetails("Client kicked successfully"))
 }
 
-// CloudflaredTunnelDownload triggers cloudflared binary download (requires admin privileges)
-// @Summary Download cloudflared binary
-// @Description Trigger the download of cloudflared binary for the current platform
+// CloudflaredTunnelDownload rejects automatic cloudflared binary downloads in this self-hosted fork.
+// @Summary Download cloudflared binary (disabled)
+// @Description Automatic cloudflared binary download is disabled; install cloudflared manually if needed
 // @Tags System
 // @Security UserAuthToken
 // @Produce json
-// @Success 200 {object} pkgapp.Res "Success"
 // @Router /api/admin/cloudflared_tunnel_download [get]
 func (h *AdminControlHandler) CloudflaredTunnelDownload(c *gin.Context) {
 	response := pkgapp.NewResponse(c)
@@ -158,14 +156,6 @@ func (h *AdminControlHandler) CloudflaredTunnelDownload(c *gin.Context) {
 		return
 	}
 
-	h.App.Logger().Info("Starting manual cloudflared binary download via API")
-
-	path, err := h.App.CloudflareService.DownloadBinary()
-	if err != nil {
-		h.App.Logger().Error("Manual cloudflared download failed", zap.Error(err))
-		response.ToResponse(code.ErrorCloudflaredDownloadFailed.WithDetails(err.Error()))
-		return
-	}
-
-	response.ToResponse(code.Success.WithData(gin.H{"path": path}).WithDetails("Cloudflared binary is ready"))
+	h.App.Logger().Warn("apiRouter.AdminControl.CloudflaredTunnelDownload blocked: automatic cloudflared download is disabled")
+	response.ToResponse(code.Failed.WithDetails("Automatic cloudflared binary download is disabled in this self-hosted fork; please install cloudflared manually if needed"))
 }

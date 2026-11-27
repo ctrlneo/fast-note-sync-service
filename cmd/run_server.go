@@ -225,11 +225,13 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 	if httpAddr := appConfig.Server.HttpPort; len(httpAddr) > 0 {
 		s.logger.Warn("api_router", zap.String("config.server.HttpPort", appConfig.Server.HttpPort))
 		s.httpServer = &http.Server{
-			Addr:           appConfig.Server.HttpPort,
-			Handler:        routers.NewRouter(frontendFiles, s.app, s.ut),
-			ReadTimeout:    time.Duration(appConfig.Server.ReadTimeout) * time.Second,
-			WriteTimeout:   time.Duration(appConfig.Server.WriteTimeout) * time.Second,
-			MaxHeaderBytes: 1 << 20,
+			Addr:              appConfig.Server.HttpPort,
+			Handler:           routers.NewRouter(frontendFiles, s.app, s.ut),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       time.Duration(appConfig.Server.ReadTimeout) * time.Second,
+			WriteTimeout:      time.Duration(appConfig.Server.WriteTimeout) * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
 		}
 		httpShutdownWg.Add(1)
 		s.sc.Attach(func(done func(), closeSignal <-chan struct{}) {
@@ -262,11 +264,13 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 
 		s.logger.Info("api_router", zap.String("config.server.PrivateHttpListen", appConfig.Server.PrivateHttpListen))
 		s.privateHttpServer = &http.Server{
-			Addr:           appConfig.Server.PrivateHttpListen,
-			Handler:        routers.NewPrivateRouterWithLogger(appConfig.Server.RunMode, s.logger),
-			ReadTimeout:    time.Duration(appConfig.Server.ReadTimeout) * time.Second,
-			WriteTimeout:   time.Duration(appConfig.Server.WriteTimeout) * time.Second,
-			MaxHeaderBytes: 1 << 20,
+			Addr:              appConfig.Server.PrivateHttpListen,
+			Handler:           routers.NewPrivateRouterWithLogger(appConfig.Server.RunMode, s.logger),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       time.Duration(appConfig.Server.ReadTimeout) * time.Second,
+			WriteTimeout:      time.Duration(appConfig.Server.WriteTimeout) * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
 		}
 
 		httpShutdownWg.Add(1)
@@ -301,11 +305,13 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 
 		s.logger.Info("webgui_server", zap.String("config.server.WebGuiPort", appConfig.Server.WebGuiPort))
 		s.webGuiServer = &http.Server{
-			Addr:           appConfig.Server.WebGuiPort,
-			Handler:        routers.NewWebGuiRouter(frontendFiles, s.app),
-			ReadTimeout:    time.Duration(appConfig.Server.ReadTimeout) * time.Second,
-			WriteTimeout:   time.Duration(appConfig.Server.WriteTimeout) * time.Second,
-			MaxHeaderBytes: 1 << 20,
+			Addr:              appConfig.Server.WebGuiPort,
+			Handler:           routers.NewWebGuiRouter(frontendFiles, s.app),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       time.Duration(appConfig.Server.ReadTimeout) * time.Second,
+			WriteTimeout:      time.Duration(appConfig.Server.WriteTimeout) * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
 		}
 
 		httpShutdownWg.Add(1)
@@ -334,11 +340,13 @@ func NewServer(runEnv *runFlags) (*Server, error) {
 
 		s.logger.Info("share_server", zap.String("config.server.SharePort", appConfig.Server.SharePort))
 		s.shareServer = &http.Server{
-			Addr:           appConfig.Server.SharePort,
-			Handler:        routers.NewShareRouter(frontendFiles, s.app),
-			ReadTimeout:    time.Duration(appConfig.Server.ReadTimeout) * time.Second,
-			WriteTimeout:   time.Duration(appConfig.Server.WriteTimeout) * time.Second,
-			MaxHeaderBytes: 1 << 20,
+			Addr:              appConfig.Server.SharePort,
+			Handler:           routers.NewShareRouter(frontendFiles, s.app),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       time.Duration(appConfig.Server.ReadTimeout) * time.Second,
+			WriteTimeout:      time.Duration(appConfig.Server.WriteTimeout) * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
 		}
 
 		httpShutdownWg.Add(1)

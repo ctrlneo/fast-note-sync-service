@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/pkg/errors"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func (w *WebDAV) setModifiedTime(pathKey string, modTime time.Time) error {
@@ -23,6 +24,9 @@ func (w *WebDAV) setModifiedTime(pathKey string, modTime time.Time) error {
 
 	u.Path = path.Join(u.Path, strings.TrimPrefix(pathKey, "/"))
 	urlStr := u.String()
+	if err := util.ValidateOutboundURL(urlStr, []string{"http", "https"}); err != nil {
+		return err
+	}
 
 	xmlBody := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8" ?>
 <d:propertyupdate xmlns:d="DAV:" xmlns:u="http://haierkeys.github.io/ns/">
@@ -37,7 +41,7 @@ func (w *WebDAV) setModifiedTime(pathKey string, modTime time.Time) error {
 	req.SetBasicAuth(w.Config.User, w.Config.Password)
 	req.Header.Set("Content-Type", "application/xml")
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := util.NewSafeHTTPClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

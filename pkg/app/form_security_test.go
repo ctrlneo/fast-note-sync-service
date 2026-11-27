@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,4 +50,51 @@ func TestRequestParamValuesAndBindAndValid_BlocksVaultParameterPollution(t *test
 	valid2, errs2 := BindAndValid(c2, &dto2)
 	assert.False(t, valid2, "vault with trailing space must not match allowlist entry without trailing space")
 	assert.NotEmpty(t, errs2)
+}
+
+func TestRequestParamValuesAndBindAndValid_RejectsOversizedJSONBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// Build a JSON body slightly exceeding MaxJSONBodyBytes
+	prefix := []byte(`{"vault":"secret","content":"`)
+	suffix := []byte(`"}`)
+	padLen := int(MaxJSONBodyBytes) + 64
+	payload := make([]byte, 0, len(prefix)+padLen+len(suffix))
+	payload = append(payload, prefix...)
+	payload = append(payload, bytes.Repeat([]byte("a"), padLen)...)
+	payload = append(payload, suffix...)
+
+	t.Run("RequestParamValues fails closed for downstream BindAndValid", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodPost, "/api/note", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		_ = RequestParamValues(c, "vault")
+
+		var dto struct {
+			Vault   string `json:"vault"`
+			Content string `json:"content"`
+		}
+		valid, errs := BindAndValid(c, &dto)
+		assert.False(t, valid)
+		assert.Contains(t, errs.ErrorsToString(), "request body too large")
+	})
+
+	t.Run("BindAndValid directly rejects oversized JSON body", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodPost, "/api/note", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+
+		var dto struct {
+			Vault   string `json:"vault"`
+			Content string `json:"content"`
+		}
+		valid, errs := BindAndValid(c, &dto)
+		assert.False(t, valid)
+		assert.Contains(t, errs.ErrorsToString(), "request body too large")
+	})
 }

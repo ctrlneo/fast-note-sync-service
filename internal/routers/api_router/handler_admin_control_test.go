@@ -194,6 +194,29 @@ func TestAdminControlHandler_Restart_TriggersCurrentBinary(t *testing.T) {
 	})
 }
 
+func TestAdminControlHandler_CloudflaredTunnelDownload_Disabled(t *testing.T) {
+	t.Run("admin receives disabled error", func(t *testing.T) {
+		handler, _, _ := newTestAdminHandler()
+		c, w := newAdminTestContext("GET", "/api/admin/cloudflared_tunnel_download", "", 1)
+
+		handler.CloudflaredTunnelDownload(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assertResponseCode(t, w, code.Failed.Code())
+		assert.Contains(t, w.Body.String(), "Automatic cloudflared binary download is disabled")
+	})
+
+	t.Run("non-admin is rejected", func(t *testing.T) {
+		handler, _, _ := newTestAdminHandler()
+		c, w := newAdminTestContext("GET", "/api/admin/cloudflared_tunnel_download", "", 2)
+
+		handler.CloudflaredTunnelDownload(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assertResponseCode(t, w, code.ErrorUserIsNotAdmin.Code())
+	})
+}
+
 func TestAdminControlHandler_GetConfig_WithSecurityFields(t *testing.T) {
 	handler, testApp, _ := newTestAdminHandler()
 	cfg := testApp.Config()
