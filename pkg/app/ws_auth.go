@@ -1,0 +1,273 @@
+package app
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	"go.uber.org/zap"
+)
+
+// Authorization handles the initial WebSocket authentication handshake and v1/v2 negotiation.
+func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessage) {
+	secretKey := w.app.GetAuthTokenKey()
+	user, err := ParseTokenWithKey(string(msg.Data), secretKey)
+	if err != nil {
+		log(LogError, "WS Authorization FAILD", zap.Error(err))
+		if appErr, ok := err.(*code.Code); ok {
+			c.ToResponse(appErr, "Authorization")
+		} else {
+			c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
+		}
+		time.Sleep(2 * time.Second)
+		_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		return
+	}
+
+	uid, err := strconv.ParseInt(user.ID, 10, 64)
+	if err != nil {
+		log(LogError, "WS Authorization FAILD", zap.Error(err))
+		c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
+		time.Sleep(2 * time.Second)
+		_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		return
+	}
+
+	// Capture policy epoch before reading token policy so any concurrent KickToken/UpdateTokenScope
+	// invalidates this in-flight handshake at registration time.
+	authEpoch := w.authEpoch.Load()
+
+	if w.tokenVerifyHandler != nil {
+		reqClientType := c.Ctx.GetHeader("x-client")
+		if reqClientType == "" {
+			reqClientType = c.Ctx.Query("client")
+		}
+		reqUserAgent := c.Ctx.GetHeader("User-Agent")
+		reqIP := c.Ctx.ClientIP()
+
+		scope, vaults, err := w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce, reqClientType, c.ClientName(), c.ClientVersion(), reqUserAgent, reqIP)
+		if err != nil {
+			log(LogError, "WS Authorization FAILD: Token verify failed", zap.Error(err))
+			if appErr, ok := err.(*code.Code); ok {
+				c.ToResponse(appErr, "Authorization")
+			} else {
+				c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
+			}
+			time.Sleep(2 * time.Second)
+			_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+			return
+		}
+		c.infoMu.Lock()
+		c.Scope = scope
+		c.Vaults = vaults
+		c.infoMu.Unlock()
+	}
+
+	userSelect, err := w.userVerifyHandler(c, uid)
+	if userSelect == nil || err != nil {
+		log(LogError, "WS Authorization FAILD USER Not Exist", zap.Error(err))
+		if appErr, ok := err.(*code.Code); ok {
+			c.ToResponse(appErr, "Authorization")
+		} else {
+			c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
+		}
+		time.Sleep(2 * time.Second)
+		_ = c.conn.WriteClose(1000, []byte("AuthorizationFaild"))
+		return
+	}
+
+	user.Nickname = userSelect.Nickname
+	c.TokenID = user.TokenID
+
+	log(LogInfo, "WS Authorization", zap.String("uid", user.ID), zap.String("Nickname", user.Nickname), zap.Int64("TokenID", c.TokenID))
+	c.User = user
+	userClients, registered := w.addUserClientIfAuthCurrent(c, authEpoch)
+	if !registered {
+		c.User = nil
+		log(LogWarn, "WS Authorization rejected due to concurrent token policy update", zap.String("uid", user.ID), zap.Int64("TokenID", c.TokenID))
+		c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
+		if c.conn != nil {
+			_ = c.conn.WriteClose(1000, []byte("TokenPolicyUpdated"))
+		}
+		return
+	}
+	c.UserClients = userClients
+
+	versionInfo := w.app.Version()
+	authData := map[string]interface{}{
+		"version":   versionInfo.Version,
+		"gitTag":    versionInfo.GitTag,
+		"buildTime": versionInfo.BuildTime,
+		"changelog": versionInfo.Changelog,
+	}
+
+	protobufAck := c.Protocol == "protobuf" && c.PbEnabled
+	if c.ProtoVersion >= 2 {
+		syncUpChunkNum, syncDownChunkNum := w.app.SyncChunkNums()
+		pipelineWindowUp, pipelineWindowDown := w.app.PipelineWindows()
+		authData["syncUpChunkNum"] = syncUpChunkNum
+		authData["syncDownChunkNum"] = syncDownChunkNum
+		authData["pipelineWindowUp"] = pipelineWindowUp
+		authData["pipelineWindowDown"] = pipelineWindowDown
+		authData["protobufAck"] = protobufAck
+	}
+
+	c.ToResponse(code.Success.WithData(authData), "Authorization")
+
+	// Early pb upgrade must happen strictly after the JSON auth response is transmitted.
+	if c.ProtoVersion >= 2 {
+		c.setUseProtobuf(protobufAck)
+	}
+
+	log(LogInfo, "WS User Enter", zap.String("uid", c.User.ID), zap.String("Nickname", c.User.Nickname), zap.Int("Count", len(c.UserClients)))
+	go c.PingLoop(w.config.PingInterval)
+}
+
+// ClientInfo updates client metadata and negotiates Protobuf & version check info.
+func (w *WebsocketServer) ClientInfo(c *WebsocketClient, msg *WebSocketMessage) {
+	var info ClientInfoMessage
+	if ok, errs := c.BindAndValidWithAction(msg.Type, msg.Data, &info); !ok {
+		log(LogError, "WS ClientInfo Unmarshal FAILD", zap.Error(fmt.Errorf("%s", errs.ErrorsToString())))
+		c.ToResponse(code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()))
+		return
+	}
+
+	platform := map[string]bool{
+		"isDesktop": info.IsDesktop,
+		"isMobile":  info.IsMobile,
+		"isPhone":   info.IsPhone,
+		"isTablet":  info.IsTablet,
+		"isMacOS":   info.IsMacOS,
+		"isWin":     info.IsWin,
+		"isLinux":   info.IsLinux,
+	}
+	useProtobuf := c.Protocol == "protobuf" && info.Protobuf
+
+	c.setClientInfo(info.Name, info.Type, info.Version, platform, info.OfflineSyncStrategy, useProtobuf)
+	c.DiffMergePathsMu.Lock()
+	c.DiffMergePaths = make(map[string]DiffMergeEntry)
+	c.DiffMergePathsMu.Unlock()
+
+	uidStr := clientUIDString(c)
+	if useProtobuf {
+		log(LogInfo, "WS Client upgraded to Protobuf successfully", zap.String("uid", uidStr))
+	} else {
+		log(LogInfo, "WS Client downgraded/disabled Protobuf successfully", zap.String("uid", uidStr))
+	}
+
+	log(LogInfo, "WS ClientInfo",
+		zap.String("uid", uidStr),
+		zap.String("name", c.ClientName()),
+		zap.String("version", c.ClientVersion()),
+		zap.String("offlineSyncStrategy", c.OfflineSyncStrategy()))
+
+	checkVersionInfo := w.app.CheckVersion(c.ClientVersion())
+	c.ToResponse(code.Success.WithData(checkVersionInfo), "ClientInfo")
+}
+
+// addUserClientIfAuthCurrent registers c only if no token policy update/kick occurred
+// since expectedEpoch was captured prior to reading the token from storage.
+func (w *WebsocketServer) addUserClientIfAuthCurrent(c *WebsocketClient, expectedEpoch uint64) (ConnStorage, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.authEpoch.Load() != expectedEpoch {
+		return nil, false
+	}
+	uid := c.User.ID
+	if _, ok := w.userClients[uid]; !ok {
+		w.userClients[uid] = make(ConnStorage)
+	}
+	w.userClients[uid][c.conn] = c
+	return w.userClients[uid], true
+}
+
+// GetActiveTokenIDs gets all active token IDs for a specific user.
+func (w *WebsocketServer) GetActiveTokenIDs(uid int64) map[int64]bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
+	activeTokens := make(map[int64]bool)
+	uidStr := strconv.FormatInt(uid, 10)
+	if clients, ok := w.userClients[uidStr]; ok {
+		for _, client := range clients {
+			if client.TokenID > 0 {
+				activeTokens[client.TokenID] = true
+			}
+		}
+	}
+	return activeTokens
+}
+
+// GetActiveTokenClients gets all active token IDs and their client names for a specific user.
+func (w *WebsocketServer) GetActiveTokenClients(uid int64) map[int64][]string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
+	activeClients := make(map[int64][]string)
+	uidStr := strconv.FormatInt(uid, 10)
+	if clients, ok := w.userClients[uidStr]; ok {
+		for _, client := range clients {
+			if client.TokenID <= 0 {
+				continue
+			}
+			if _, exists := activeClients[client.TokenID]; !exists {
+				activeClients[client.TokenID] = []string{}
+			}
+			names := activeClients[client.TokenID]
+			clientName := client.ClientName()
+			nameExists := false
+			for _, name := range names {
+				if name == clientName {
+					nameExists = true
+					break
+				}
+			}
+			if !nameExists && clientName != "" {
+				activeClients[client.TokenID] = append(names, clientName)
+			}
+		}
+	}
+	return activeClients
+}
+
+// UpdateTokenScope updates the scope of all active connections for a specific token.
+func (w *WebsocketServer) UpdateTokenScope(uid int64, tokenID int64, newScope string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.authEpoch.Add(1)
+
+	uidStr := strconv.FormatInt(uid, 10)
+	if clients, ok := w.userClients[uidStr]; ok {
+		for _, client := range clients {
+			if client.TokenID == tokenID {
+				log(LogInfo, "WS UpdateTokenScope", zap.Int64("uid", uid), zap.Int64("tokenID", tokenID), zap.String("newScope", newScope))
+				client.SetScope(newScope)
+			}
+		}
+	}
+}
+
+// KickToken closes all connections for a specific token.
+func (w *WebsocketServer) KickToken(uid int64, tokenID int64) {
+	w.mu.Lock()
+	w.authEpoch.Add(1)
+	uidStr := strconv.FormatInt(uid, 10)
+	var toKick []*WebsocketClient
+	if clients, ok := w.userClients[uidStr]; ok {
+		for _, client := range clients {
+			if client.TokenID == tokenID {
+				client.kicked.Store(true)
+				toKick = append(toKick, client)
+			}
+		}
+	}
+	w.mu.Unlock()
+
+	for _, client := range toKick {
+		log(LogInfo, "WS KickToken", zap.Int64("uid", uid), zap.Int64("tokenID", tokenID))
+		if client.conn != nil {
+			_ = client.conn.WriteClose(1000, []byte("TokenRotatedOrRevoked"))
+		}
+	}
+}
