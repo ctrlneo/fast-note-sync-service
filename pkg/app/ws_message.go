@@ -142,11 +142,15 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 		if !w.beginHandler() {
 			return
 		}
-		err := w.app.SubmitTaskAsync(c.Context(), func(ctx context.Context) error {
+		connCtx := c.Context()
+		// Pass context.WithoutCancel(connCtx) to SubmitTaskAsync so workerpool always invokes
+		// the closure and runs defer w.endHandler() even if the connection disconnects while queued;
+		// cancellation is checked immediately inside the closure against connCtx.
+		err := w.app.SubmitTaskAsync(context.WithoutCancel(connCtx), func(_ context.Context) error {
 			defer w.endHandler()
 			select {
-			case <-ctx.Done():
-				return ctx.Err()
+			case <-connCtx.Done():
+				return connCtx.Err()
 			default:
 			}
 			p := c.Principal()

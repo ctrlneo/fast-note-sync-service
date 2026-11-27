@@ -1,13 +1,16 @@
 package app
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	"github.com/haierkeys/fast-note-sync-service/pkg/workerpool"
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/zap"
 )
 
 func TestShouldReceiveBroadcast_EnforcesVaultAndReadScope(t *testing.T) {
@@ -174,4 +177,70 @@ func TestWebsocketServer_CloseAllConnectionsDrainsInFlightHandlers(t *testing.T)
 
 	wss.WaitAllClosed(time.Second)
 	assert.True(t, finished.Load(), "WaitAllClosed must wait for admitted in-flight WS handlers to finish")
+}
+
+type stubWSAppContainer struct {
+	pool *workerpool.Pool
+}
+
+func (s *stubWSAppContainer) Logger() *zap.Logger { return zap.NewNop() }
+func (s *stubWSAppContainer) SubmitTask(ctx context.Context, task func(context.Context) error) error {
+	return s.pool.Submit(ctx, task)
+}
+func (s *stubWSAppContainer) SubmitTaskAsync(ctx context.Context, task func(context.Context) error) error {
+	return s.pool.SubmitAsync(ctx, task)
+}
+func (s *stubWSAppContainer) Version() VersionInfo                 { return VersionInfo{} }
+func (s *stubWSAppContainer) CheckVersion(string) CheckVersionInfo { return CheckVersionInfo{} }
+func (s *stubWSAppContainer) Validator() ValidatorInterface        { return nil }
+func (s *stubWSAppContainer) IsReturnSuccess() bool                { return false }
+func (s *stubWSAppContainer) GetAuthTokenKey() string              { return "" }
+func (s *stubWSAppContainer) IsProductionMode() bool               { return true }
+func (s *stubWSAppContainer) GetTokenService() any                 { return nil }
+func (s *stubWSAppContainer) SyncChunkNums() (int, int)            { return 10, 10 }
+func (s *stubWSAppContainer) PipelineWindows() (int, int)          { return 0, 0 }
+
+func TestWebsocketServer_QueuedBinaryChunkCancelledBeforeExecStillDrains(t *testing.T) {
+	pool := workerpool.New(&workerpool.Config{MaxWorkers: 1, QueueSize: 4}, zap.NewNop())
+	defer pool.Shutdown(context.Background())
+
+	wss := NewWebsocketServer(WSConfig{}, &stubWSAppContainer{pool: pool})
+	var handlerRan atomic.Bool
+	wss.UseBinary("00", func(*WebsocketClient, []byte) {
+		handlerRan.Store(true)
+	})
+
+	// Occupy the single worker so the binary chunk task stays queued.
+	workerStarted := make(chan struct{})
+	releaseWorker := make(chan struct{})
+	assert.NoError(t, pool.SubmitAsync(context.Background(), func(context.Context) error {
+		close(workerStarted)
+		<-releaseWorker
+		return nil
+	}))
+	<-workerStarted
+
+	user := &UserEntity{UID: 1}
+	user.ID = "1"
+	client := &WebsocketClient{
+		Server: wss,
+		User:   user,
+		Scope:  "p:ws c:* f:file_w",
+	}
+	client.initContext("trace-queued-cancel")
+
+	// Queue binary chunk while worker is occupied.
+	wss.handleBinaryMessage(client, []byte("00chunk-data"))
+
+	// Disconnect (cancel WsCtx) BEFORE the worker picks up the queued task.
+	client.cancelContext()
+	wss.CloseAllConnections()
+
+	// Release worker; queued task must run its defer endHandler() without invoking handler.
+	close(releaseWorker)
+
+	start := time.Now()
+	wss.WaitAllClosed(2 * time.Second)
+	assert.Less(t, time.Since(start), time.Second, "WaitAllClosed must return promptly without leaking handlerWg")
+	assert.False(t, handlerRan.Load(), "cancelled connection chunk must not execute business handler")
 }
