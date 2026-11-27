@@ -1,0 +1,120 @@
+name: Fork Build & Push GHCR
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: fork-ghcr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    name: Test, Scan & Push Multi-Arch Image to GHCR
+    if: github.repository != 'haierkeys/fast-note-sync-service'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up latest Go 1.26.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: true
+
+      - name: Verify Go version and run vet
+        run: |
+          go version
+          go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Vulnerability scan (govulncheck)
+        continue-on-error: true
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Resolve build metadata
+        id: meta_ver
+        run: |
+          set -eu
+          REPO=$(go list -m)
+          VERSION=$(grep -E 'Version\s+string' internal/app/version.go | awk -F '"' '{print $2}')
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          GIT_COMMIT=$(git rev-parse --short HEAD)
+          BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "git_commit=${GIT_COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build static Linux binaries (amd64 & arm64)
+        env:
+          CGO_ENABLED: "0"
+          REPO: ${{ steps.meta_ver.outputs.repo }}
+          VERSION: ${{ steps.meta_ver.outputs.version }}
+          GIT_COMMIT: ${{ steps.meta_ver.outputs.git_commit }}
+          BUILD_DATE: ${{ steps.meta_ver.outputs.build_date }}
+        run: |
+          set -eu
+          LDFLAGS="-s -w -X ${REPO}/internal/app.Version=${VERSION} -X ${REPO}/internal/app.GitTag=${GIT_COMMIT} -X ${REPO}/internal/app.BuildTime=${BUILD_DATE}"
+          mkdir -p build/linux_amd64 build/linux_arm64
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o build/linux_amd64/fast-note-sync-service .
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o build/linux_arm64/fast-note-sync-service .
+          ls -lh build/linux_amd64/fast-note-sync-service build/linux_arm64/fast-note-sync-service
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: docker_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-,format=short
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta_ver.outputs.version }}
+            BUILD_DATE=${{ steps.meta_ver.outputs.build_date }}
+            GIT_COMMIT=${{ steps.meta_ver.outputs.git_commit }}
+            SOURCE_URL=https://github.com/${{ github.repository }}
