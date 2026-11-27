@@ -3,7 +3,6 @@ package cmd
 import (
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -153,43 +152,28 @@ func init() {
 					s.logger.Info("Server re-initialized successfully")
 					continue // 重新进入 select 监听新 s 的 UpgradeSignal
 				case newBinaryPath := <-s.GetApp().UpgradeSignal:
-					s.logger.Info("Received upgrade/restart signal, starting smooth restart...", zap.String("newBinary", newBinaryPath))
-
-					currentBinary, _ := os.Executable()
-					isRestartOnly := newBinaryPath == currentBinary
-
-					if !isRestartOnly {
-						// 1. Perform file replacement (for upgrade)
-						oldBinary := currentBinary + ".old"
-						_ = os.Remove(oldBinary)
-						if err := util.MoveFile(currentBinary, oldBinary); err != nil {
-							s.logger.Error("Failed to backup current binary", zap.Error(err))
-							return
-						}
-						if err := util.MoveFile(newBinaryPath, currentBinary); err != nil {
-							s.logger.Error("Failed to replace binary", zap.Error(err))
-							// Try to restore?
-							_ = util.MoveFile(oldBinary, currentBinary)
-							return
-						}
-						if err := os.Chmod(currentBinary, 0755); err != nil {
-							s.logger.Error("Failed to set executable permission", zap.Error(err))
-						}
-
-						// 1.1 Cleanup temp directory (where the tar.gz and temporary binary were)
-						tempDir := filepath.Dir(newBinaryPath)
-						if err := os.RemoveAll(tempDir); err != nil {
-							s.logger.Warn("Failed to cleanup upgrade temp directory", zap.String("path", tempDir), zap.Error(err))
-						}
+					currentBinary, err := os.Executable()
+					if err != nil {
+						s.logger.Error("Failed to determine current executable path for restart", zap.Error(err))
+						continue
+					}
+					if currentBinary == "" || newBinaryPath != currentBinary {
+						s.logger.Warn("Refusing binary replacement: online self-upgrade is disabled",
+							zap.String("requestedBinary", newBinaryPath),
+							zap.String("currentBinary", currentBinary),
+						)
+						continue
 					}
 
-					// 2. Graceful shutdown (close servers, release ports)
+					s.logger.Info("Received restart signal, starting smooth restart...", zap.String("binary", currentBinary))
+
+					// 1. Graceful shutdown (close servers, release ports)
 					s.sc.SendCloseSignal(nil)
 					if err := s.sc.WaitClosed(); err != nil {
 						s.logger.Error("Shutdown failed before restart", zap.Error(err))
 					}
 
-					// 3. Restart
+					// 2. Restart
 					env := os.Environ()
 					args := os.Args
 					if err := internalApp.RestartProcess(currentBinary, args, env); err != nil {

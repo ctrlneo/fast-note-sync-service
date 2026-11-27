@@ -23,12 +23,6 @@ type VersionDTO struct {
 	PluginVersionHistory             []pkgapp.HistoricalVersion `json:"pluginVersionHistory"`             // Plugin version history // 插件历史版本
 }
 
-// UpgradeRequest upgrade request parameters
-// UpgradeRequest 升级请求参数
-type UpgradeRequest struct {
-	Version string `form:"version" binding:"required"` // Version to upgrade (e.g. 2.0.10 or latest) // 升级版本
-}
-
 // SourceProbeItem is one source's reachability + latency result.
 // SourceProbeItem 单个源的可达性与延迟结果。
 // @Description Single source probe result: reachability and latency

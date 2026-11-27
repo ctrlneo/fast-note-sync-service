@@ -580,14 +580,14 @@ func (a *App) UpdateSupportRecords(lang string, records []pkgapp.SupportRecord) 
 	a.logger.Debug("Updated support records via background task", zap.String("lang", lang), zap.Int("count", len(records)))
 }
 
-// TriggerUpgrade triggers the upgrade process
-// TriggerUpgrade 触发升级流程
+// TriggerUpgrade triggers the graceful restart signal (runtime binary replacement is disabled)
+// TriggerUpgrade 触发优雅重启信号（已禁用运行时二进制替换）
 func (a *App) TriggerUpgrade(newBinaryPath string) {
-	a.logger.Info("Triggering upgrade", zap.String("path", newBinaryPath))
+	a.logger.Info("Triggering restart signal", zap.String("path", newBinaryPath))
 	select {
 	case a.UpgradeSignal <- newBinaryPath:
 	default:
-		a.logger.Warn("Upgrade signal already sent")
+		a.logger.Warn("Restart signal already sent")
 	}
 }
 

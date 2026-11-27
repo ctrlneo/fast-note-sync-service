@@ -2,14 +2,11 @@ package api_router
 
 import (
 	"os"
-	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"go.uber.org/zap"
-	"golang.org/x/mod/semver"
 )
 
 // GetSystemInfo retrieves system monitoring information (requires admin privileges)
@@ -30,66 +27,21 @@ func (h *AdminControlHandler) GetSystemInfo(c *gin.Context) {
 	response.ToResponse(code.Success.WithData(data))
 }
 
-// Upgrade triggers server automatic upgrade
-// @Summary Trigger server upgrade
-// @Description Download latest version and restart server
+// Upgrade rejects online self-upgrade requests in this independently maintained fork.
+// @Summary Trigger server upgrade (disabled)
+// @Description Online self-upgrade is disabled; build and deploy updates manually
 // @Tags System
 // @Produce json
 // @Security UserAuthToken
-// @Param version query string true "Version to upgrade (e.g. 2.0.10 or latest)"
-// @Success 200 {object} pkgapp.Res "Success"
 // @Router /api/admin/upgrade [get]
 func (h *AdminControlHandler) Upgrade(c *gin.Context) {
 	response := pkgapp.NewResponse(c)
 	if _, ok := h.requireAdmin(c, response); !ok {
 		return
 	}
-	cfg := h.App.Config()
 
-	var upgradeReq dto.UpgradeRequest
-	if ok, validErrs := pkgapp.BindAndValid(c, &upgradeReq); !ok {
-		response.ToResponse(code.ErrorInvalidParams.WithDetails(validErrs.Errors()...))
-		return
-	}
-
-	if upgradeReq.Version != "latest" {
-		v := upgradeReq.Version
-		if !strings.HasPrefix(v, "v") {
-			v = "v" + v
-		}
-		if !semver.IsValid(v) {
-			h.App.Logger().Warn("apiRouter.AdminControl.Upgrade invalid version format", zap.String("version", upgradeReq.Version))
-			response.ToResponse(code.ErrorInvalidParams.WithDetails("invalid version format"))
-			return
-		}
-	}
-
-	checkInfo := h.App.CheckVersion("")
-	version := upgradeReq.Version
-	if upgradeReq.Version == "latest" {
-		if !checkInfo.VersionIsNew {
-			response.ToResponse(code.Success.WithDetails("Current version is already up to date"))
-			return
-		}
-		version = checkInfo.VersionNewName
-	}
-
-	versionRaw := strings.TrimPrefix(version, "v")
-
-	useGitHub := checkInfo.GithubAvailable
-	if cfg.App.PullSource == "auto" {
-		snap := h.App.SourceSelector().Probe(c.Request.Context())
-		useGitHub = snap.UseGitHub
-	}
-
-	extractedBinaryPath, err := h.adminService().PrepareUpgradeBinary(c.Request.Context(), cfg.App.TempPath, versionRaw, useGitHub)
-	if err != nil {
-		response.ToResponse(code.Failed.WithDetails(err.Error()))
-		return
-	}
-
-	h.App.TriggerUpgrade(extractedBinaryPath)
-	response.ToResponse(code.Success.WithDetails("Upgrade triggered, server is restarting..."))
+	h.App.Logger().Warn("apiRouter.AdminControl.Upgrade blocked: online self-upgrade is disabled")
+	response.ToResponse(code.Failed.WithDetails("Online self-upgrade is disabled in this self-hosted fork; please build and deploy updates manually"))
 }
 
 // Restart triggers server automatic restart

@@ -1,14 +1,9 @@
 package service
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"time"
@@ -35,13 +30,11 @@ type AdminGCResult struct {
 }
 
 // AdminService encapsulates administrative operational logic (DB validation, host metrics,
-// manual GC, and release binary download/extraction) so HTTP handlers stay thin and
-// decoupled from internal/dao and OS-level details.
+// and manual GC) so HTTP handlers stay thin and decoupled from internal/dao and OS-level details.
 type AdminService interface {
 	ValidateUserDatabaseConfig(ctx context.Context, params *dto.AdminUserDatabaseConfig) error
 	CollectSystemInfo(startTime time.Time) dto.AdminSystemInfo
 	RunManualGC() AdminGCResult
-	PrepareUpgradeBinary(ctx context.Context, tempPath, versionRaw string, useGitHub bool) (string, error)
 }
 
 type adminService struct {
@@ -267,131 +260,4 @@ func (s *adminService) RunManualGC() AdminGCResult {
 		AllocAfter:  mAfter.Alloc,
 		Released:    released,
 	}
-}
-
-// PrepareUpgradeBinary downloads the release tarball for versionRaw and extracts the server binary.
-func (s *adminService) PrepareUpgradeBinary(ctx context.Context, tempPath, versionRaw string, useGitHub bool) (string, error) {
-	goos := runtime.GOOS
-	goarch := runtime.GOARCH
-
-	fileName := fmt.Sprintf("fast-note-sync-service-%s-%s-%s.tar.gz", versionRaw, goos, goarch)
-	var downloadURL string
-	if useGitHub {
-		downloadURL = fmt.Sprintf("https://github.com/haierkeys/fast-note-sync-service/releases/download/%s/%s", versionRaw, fileName)
-	} else {
-		downloadURL = fmt.Sprintf("https://cnb.cool/haierkeys/fast-note-sync-service/-/releases/download/%s/%s", versionRaw, fileName)
-	}
-
-	s.logger.Info("Starting upgrade download", zap.String("url", downloadURL), zap.String("version", versionRaw))
-
-	tempDir := filepath.Join(tempPath, "upgrade")
-	_ = os.RemoveAll(tempDir)
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create temp directory: %w", err)
-	}
-
-	tarPath := filepath.Join(tempDir, fileName)
-	if err := downloadUpgradeFile(ctx, downloadURL, tarPath); err != nil {
-		s.logger.Error("Upgrade download failed", zap.String("url", downloadURL), zap.Error(err))
-		return "", fmt.Errorf("download failed: %w", err)
-	}
-
-	binaryName := "fast-note-sync-service"
-	if goos == "windows" {
-		binaryName += ".exe"
-	}
-	extractedBinaryPath := filepath.Join(tempDir, binaryName)
-	if err := extractUpgradeBinary(tarPath, tempDir, binaryName); err != nil {
-		s.logger.Error("Upgrade extract failed", zap.Error(err))
-		return "", fmt.Errorf("extract failed: %w", err)
-	}
-
-	return extractedBinaryPath, nil
-}
-
-func downloadUpgradeFile(ctx context.Context, url string, dest string) error {
-	client := &http.Client{
-		Timeout: 3 * time.Minute,
-		Transport: &http.Transport{
-			TLSHandshakeTimeout:   30 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second,
-			IdleConnTimeout:       90 * time.Second,
-		},
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("create request failed: %w", err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("download request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bad status: %s", resp.Status)
-	}
-
-	out, err := os.Create(dest)
-	if err != nil {
-		return fmt.Errorf("create file failed: %w", err)
-	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		return fmt.Errorf("save file failed: %w", err)
-	}
-	return nil
-}
-
-func extractUpgradeBinary(tarPath string, destDir string, binaryName string) error {
-	f, err := os.Open(tarPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	gzr, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gzr.Close()
-
-	tr := tar.NewReader(gzr)
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-
-		// Only extract regular files matching the expected binary basename
-		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-			continue
-		}
-		if filepath.Base(header.Name) != binaryName {
-			continue
-		}
-
-		target := filepath.Join(destDir, binaryName)
-		mode := os.FileMode(header.Mode)&0755 | 0700
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, tr); err != nil {
-			out.Close()
-			return err
-		}
-		if err := out.Close(); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	return fmt.Errorf("binary %s not found in archive", binaryName)
 }

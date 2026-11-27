@@ -134,16 +134,64 @@ func TestAdminControlHandler_GC_Success(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "Manual GC completed")
 }
 
-func TestAdminControlHandler_Upgrade_InvalidVersion(t *testing.T) {
-	handler, _, _ := newTestAdminHandler()
-	// Test with invalid version format
-	c, w := newAdminTestContext("GET", "/api/admin/upgrade?version=../../invalid", "", 1)
+func TestAdminControlHandler_Upgrade_Disabled(t *testing.T) {
+	t.Run("admin receives disabled error without triggering restart signal", func(t *testing.T) {
+		handler, testApp, _ := newTestAdminHandler()
+		c, w := newAdminTestContext("GET", "/api/admin/upgrade?version=latest", "", 1)
 
-	handler.Upgrade(c)
+		handler.Upgrade(c)
 
-	assert.Equal(t, http.StatusOK, w.Code)
-	assertResponseCode(t, w, code.ErrorInvalidParams.Code())
-	assert.Contains(t, w.Body.String(), "invalid version format")
+		assert.Equal(t, http.StatusOK, w.Code)
+		assertResponseCode(t, w, code.Failed.Code())
+		assert.Contains(t, w.Body.String(), "Online self-upgrade is disabled")
+
+		select {
+		case sig := <-testApp.UpgradeSignal:
+			t.Fatalf("unexpected upgrade signal sent: %q", sig)
+		default:
+		}
+	})
+
+	t.Run("non-admin is still rejected with ErrorUserIsNotAdmin", func(t *testing.T) {
+		handler, _, _ := newTestAdminHandler()
+		c, w := newAdminTestContext("GET", "/api/admin/upgrade?version=latest", "", 2)
+
+		handler.Upgrade(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assertResponseCode(t, w, code.ErrorUserIsNotAdmin.Code())
+	})
+}
+
+func TestAdminControlHandler_Restart_TriggersCurrentBinary(t *testing.T) {
+	t.Run("admin triggers restart with current executable path", func(t *testing.T) {
+		handler, testApp, _ := newTestAdminHandler()
+		c, w := newAdminTestContext("GET", "/api/admin/restart", "", 1)
+
+		handler.Restart(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assertResponseCode(t, w, code.Success.Code())
+
+		wantBinary, err := os.Executable()
+		assert.NoError(t, err)
+		select {
+		case gotBinary := <-testApp.UpgradeSignal:
+			assert.Equal(t, wantBinary, gotBinary)
+		default:
+			t.Fatal("expected restart signal on UpgradeSignal")
+		}
+	})
+
+	t.Run("non-admin is rejected", func(t *testing.T) {
+		handler, _, _ := newTestAdminHandler()
+		c, w := newAdminTestContext("GET", "/api/admin/restart", "", 2)
+
+		handler.Restart(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assertResponseCode(t, w, code.ErrorUserIsNotAdmin.Code())
+	})
 }
 
 func TestAdminControlHandler_GetConfig_WithSecurityFields(t *testing.T) {

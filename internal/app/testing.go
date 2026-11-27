@@ -32,6 +32,7 @@ func NewTestApp(svcs *Services, dbs ...*gorm.DB) *App {
 			config: &AppConfig{},
 			DB:     db,
 		},
-		Services: svcs,
+		Services:      svcs,
+		UpgradeSignal: make(chan string, 1),
 	}
 }
