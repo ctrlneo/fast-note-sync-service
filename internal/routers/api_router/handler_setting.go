@@ -41,7 +41,7 @@ func (h *SettingHandler) Get(c *gin.Context) {
 	}
 
 	uid := pkgapp.GetUID(c)
-	res, err := h.App.GetSettingService(h.getClientInfo(c)).Get(c.Request.Context(), uid, params)
+	res, err := h.App.SettingService.Get(h.requestContext(c), uid, params)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return
@@ -72,7 +72,7 @@ func (h *SettingHandler) List(c *gin.Context) {
 	uid := pkgapp.GetUID(c)
 	pager := pkgapp.NewPager(c)
 
-	res, count, err := h.App.GetSettingService(h.getClientInfo(c)).List(c.Request.Context(), uid, params, pager)
+	res, count, err := h.App.SettingService.List(h.requestContext(c), uid, params, pager)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return
@@ -104,7 +104,7 @@ func (h *SettingHandler) CreateOrUpdate(c *gin.Context) {
 	params.Ctime = timex.Now().UnixMilli()
 
 	uid := pkgapp.GetUID(c)
-	_, res, err := h.App.GetSettingService(h.getClientInfo(c)).ModifyOrCreate(c.Request.Context(), uid, params, false)
+	_, res, err := h.App.SettingService.ModifyOrCreate(h.requestContext(c), uid, params, false)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return
@@ -143,7 +143,7 @@ func (h *SettingHandler) Delete(c *gin.Context) {
 	}
 
 	uid := pkgapp.GetUID(c)
-	res, err := h.App.GetSettingService(h.getClientInfo(c)).Delete(c.Request.Context(), uid, params)
+	res, err := h.App.SettingService.Delete(h.requestContext(c), uid, params)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return
@@ -179,7 +179,7 @@ func (h *SettingHandler) Rename(c *gin.Context) {
 	}
 
 	uid := pkgapp.GetUID(c)
-	res, err := h.App.GetSettingService(h.getClientInfo(c)).Rename(c.Request.Context(), uid, params)
+	res, err := h.App.SettingService.Rename(h.requestContext(c), uid, params)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return

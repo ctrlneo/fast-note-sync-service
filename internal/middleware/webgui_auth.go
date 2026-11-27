@@ -43,25 +43,15 @@ func RequireWebGUI() gin.HandlerFunc {
 		// 第二层：Token 属性联合校验（仅在 Token 上下文存在时生效，即已认证路由）
 		// The data comes from the server-side database and cannot be forged by the client.
 		// 这些数据来自服务端数据库，客户端无法伪造
-		issueTypeVal, issueTypeExists := c.Get("token_issue_type")
-		clientTypeVal, _ := c.Get("token_client_type")
-
-		if issueTypeExists {
-			issueType, _ := issueTypeVal.(int)
-			clientType, _ := clientTypeVal.(string)
-
-			// IssueType must be 1 (Login Token); manual API tokens (IssueType=2) are not allowed
-			// IssueType 必须为 1（登录令牌），手动创建的 API 令牌（IssueType=2）不允许访问
-			if issueType != 1 {
+		if principal, hasPrincipal := pkgapp.PrincipalFromGin(c); hasPrincipal {
+			if principal.IssueType != 1 {
 				response.ToResponse(code.ErrorAuthTokenClientRestricted.WithDetails(
 					"Manual API tokens are not allowed to access WebGUI-only endpoints"))
 				c.Abort()
 				return
 			}
 
-			// Token's bound ClientType must match "webgui" (server-side binding, not client-controllable)
-			// Token 绑定的 ClientType 必须匹配 "webgui"（服务端签发时绑定，客户端不可篡改）
-			if !pkgapp.MatchWildcard("webgui", clientType) {
+			if !principal.IsWebGUILoginToken() {
 				response.ToResponse(code.ErrorAuthTokenClientRestricted.WithDetails(
 					"Token client type does not match webgui"))
 				c.Abort()

@@ -6,21 +6,21 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
 )
 
 func getUIDFromContext(ctx context.Context) int64 {
-	if val := ctx.Value("uid"); val != nil {
-		if uid, ok := val.(int64); ok && uid > 0 {
-			return uid
-		}
+	if p, ok := pkgapp.PrincipalFromContext(ctx); ok && p.UID > 0 {
+		return p.UID
 	}
 	return 0
 }
 
 func getClientInfoFromContext(ctx context.Context) (string, string, string) {
+	if info, ok := pkgapp.ClientInfoFromContext(ctx); ok && !info.IsZero() {
+		return info.Type, info.Name, info.Version
+	}
 	var cType, cName, cVer string
 	if val := ctx.Value("client_type"); val != nil {
 		cType, _ = val.(string)
@@ -64,12 +64,14 @@ func getArgs(req mcp.CallToolRequest) map[string]interface{} {
 }
 
 func checkPermission(ctx context.Context, function string) error {
-	if getUIDFromContext(ctx) <= 0 {
+	p, ok := pkgapp.PrincipalFromContext(ctx)
+	if !ok || !p.IsAuthenticated() {
 		return fmt.Errorf("unauthorized: missing authenticated user")
 	}
-	scope, _ := ctx.Value("scope").(string)
-	cType, _, _ := getClientInfoFromContext(ctx)
-	if !pkgapp.VerifyPermissions(scope, "mcp", cType, function) {
+	if p.ClientType == "" {
+		p.ClientType, _, _ = getClientInfoFromContext(ctx)
+	}
+	if !p.Can("mcp", function) {
 		return fmt.Errorf("permission denied: %s", function)
 	}
 	return nil
@@ -77,14 +79,9 @@ func checkPermission(ctx context.Context, function string) error {
 
 // checkVaultAccess verifies whether the target vault is permitted by the token's vault allowlist.
 // If the token has no vault restriction (vaults == ""), all vaults are allowed.
-// checkVaultAccess 验证目标笔记库是否在 token 的允许列表中。
-// 如果 token 没有配置 vault 限制（vaults 为空），则允许访问所有库。
 func checkVaultAccess(ctx context.Context, vault string) error {
-	allowedVaults, _ := ctx.Value("vaults").(string)
-	if allowedVaults == "" {
-		return nil
-	}
-	if !util.VerifyVaultAccess(allowedVaults, vault) {
+	p, _ := pkgapp.PrincipalFromContext(ctx)
+	if !p.CanAccessVault(vault) {
 		return fmt.Errorf("vault access restricted: %s", vault)
 	}
 	return nil

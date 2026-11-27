@@ -10,7 +10,6 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 
 	"github.com/gin-gonic/gin"
 )
@@ -24,14 +23,37 @@ func UserAuthTokenWithConfig(secretKey string, tokenService service.TokenService
 			c.Abort()
 			return
 		}
+		reqClientType := resolveRequestClientType(c, dbToken)
+		principal := app.Principal{
+			UID:             user.UID,
+			TokenID:         user.TokenID,
+			Scope:           scope,
+			Vaults:          vaults,
+			ClientType:      reqClientType,
+			IssueType:       dbToken.IssueType,
+			TokenClientType: dbToken.ClientType,
+		}
+		app.SetPrincipal(c, principal)
+
+		clientName := c.GetHeader("X-Client-Name")
+		if clientName != "" {
+			if decoded, err := url.QueryUnescape(clientName); err == nil {
+				clientName = decoded
+			}
+		}
+		c.Request = c.Request.WithContext(app.WithClientInfo(c.Request.Context(), app.ClientInfo{
+			Type:    c.GetHeader("X-Client"),
+			Name:    clientName,
+			Version: c.GetHeader("X-Client-Version"),
+		}))
+
+		// Keep legacy Gin keys populated for backward compatibility with existing handlers/tests.
 		c.Set("user_token", user)
 		c.Set("scope", scope)
 		c.Set("vaults", vaults)
-		// Inject server-side token attributes for downstream middleware (e.g. RequireWebGUI)
-		// 注入服务端 Token 属性，供下游中间件（如 RequireWebGUI）进行联合校验，防止请求头伪造绕过
 		c.Set("token_issue_type", dbToken.IssueType)
 		c.Set("token_client_type", dbToken.ClientType)
-		c.Set("req_client_type", resolveRequestClientType(c, dbToken))
+		c.Set("req_client_type", reqClientType)
 		c.Next()
 	}
 }
@@ -126,20 +148,28 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 		protocol = "mcp"
 	}
 
+	principal := app.Principal{
+		UID:             user.UID,
+		TokenID:         user.TokenID,
+		Scope:           dbToken.Scope,
+		Vaults:          dbToken.Vaults,
+		ClientType:      reqClientType,
+		IssueType:       dbToken.IssueType,
+		TokenClientType: dbToken.ClientType,
+	}
+
 	if path != "/api/health" {
 		var permitted bool
 		if isShareEndpoint {
 			// Share endpoints operate on either notes or files; require at least one matching
 			// resource permission here, then enforce exact note vs file RBAC inside ShareHandler.
 			if isRead {
-				permitted = app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "note_r") ||
-					app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "file_r")
+				permitted = principal.CanAny(protocol, "note_r", "file_r")
 			} else {
-				permitted = app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "note_w") ||
-					app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "file_w")
+				permitted = principal.CanAny(protocol, "note_w", "file_w")
 			}
 		} else {
-			permitted = app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, function)
+			permitted = principal.Can(protocol, function)
 		}
 		if !permitted {
 			resPath := c.Query("path")
@@ -156,10 +186,10 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 		}
 	}
 
-	if dbToken.Vaults != "" {
+	if principal.HasVaultRestriction() {
 		// Validate EVERY vault value across query, form, and JSON body to prevent parameter pollution
 		for _, targetVault := range app.RequestParamValues(c, "vault") {
-			if !util.VerifyVaultAccess(dbToken.Vaults, targetVault) {
+			if !principal.CanAccessVault(targetVault) {
 				return nil, "", "", nil, code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: " + targetVault)
 			}
 		}

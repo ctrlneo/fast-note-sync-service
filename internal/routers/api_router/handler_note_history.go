@@ -78,17 +78,15 @@ func (h *NoteHistoryHandler) Get(c *gin.Context) {
 		return
 	}
 
-	if allowedVaults, ok := c.Get("vaults"); ok {
-		if vaultsStr, ok := allowedVaults.(string); ok && vaultsStr != "" {
-			if h.App.VaultService == nil {
-				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
-				return
-			}
-			vault, err := h.App.VaultService.Get(ctx, uid, history.VaultID)
-			if err != nil || vault == nil || !util.VerifyVaultAccess(vaultsStr, vault.Name) {
-				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
-				return
-			}
+	if p, ok := pkgapp.PrincipalFromGin(c); ok && p.HasVaultRestriction() {
+		if h.App.VaultService == nil {
+			response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
+			return
+		}
+		vault, err := h.App.VaultService.Get(ctx, uid, history.VaultID)
+		if err != nil || vault == nil || !p.CanAccessVault(vault.Name) {
+			response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
+			return
 		}
 	}
 
@@ -195,23 +193,21 @@ func (h *NoteHistoryHandler) Restore(c *gin.Context) {
 
 	// Enforce vault allowlist for vault-scoped tokens against the actual history record's vault
 	// 对按 Vault 受限的令牌校验 historyID 真实所属仓库，防止通过伪造 params.Vault 跨仓库恢复
-	if allowedVaults, ok := c.Get("vaults"); ok {
-		if vaultsStr, ok := allowedVaults.(string); ok && vaultsStr != "" {
-			if h.App.VaultService == nil {
-				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
-				return
-			}
-			history, err := h.App.NoteHistoryService.Get(ctx, uid, params.HistoryID)
-			if err != nil {
-				h.logError(ctx, "NoteHistoryHandler.Restore.Get", err)
-				apperrors.ErrorResponse(c, err)
-				return
-			}
-			vault, err := h.App.VaultService.Get(ctx, uid, history.VaultID)
-			if err != nil || vault == nil || vault.Name != params.Vault || !util.VerifyVaultAccess(vaultsStr, vault.Name) {
-				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
-				return
-			}
+	if p, ok := pkgapp.PrincipalFromGin(c); ok && p.HasVaultRestriction() {
+		if h.App.VaultService == nil {
+			response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
+			return
+		}
+		history, err := h.App.NoteHistoryService.Get(ctx, uid, params.HistoryID)
+		if err != nil {
+			h.logError(ctx, "NoteHistoryHandler.Restore.Get", err)
+			apperrors.ErrorResponse(c, err)
+			return
+		}
+		vault, err := h.App.VaultService.Get(ctx, uid, history.VaultID)
+		if err != nil || vault == nil || vault.Name != params.Vault || !p.CanAccessVault(vault.Name) {
+			response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
+			return
 		}
 	}
 

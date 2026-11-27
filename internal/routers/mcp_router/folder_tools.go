@@ -39,7 +39,7 @@ func registerFolderTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkga
 		}
 		path, _ := args["path"].(string)
 		path = strings.Trim(path, "/")
-		folder, err := folderSvc.WithClient(getClientInfoFromContext(ctx)).DeleteTree(ctx, uid, &dto.FolderDeleteRequest{
+		folder, err := folderSvc.DeleteTree(ctx, uid, &dto.FolderDeleteRequest{
 			Vault:    vault,
 			Path:     path,
 			PathHash: util.EncodeHash32(path),

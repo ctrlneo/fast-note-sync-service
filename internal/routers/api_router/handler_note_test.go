@@ -43,12 +43,6 @@ func newTestNoteHandler(noteSvc *svcmocks.MockNoteService, fileSvc *svcmocks.Moc
 		NoteService: noteSvc,
 		FileService: fileSvc,
 	})
-	if noteSvc != nil {
-		noteSvc.On("WithClient", mock.Anything, mock.Anything, mock.Anything).Return(noteSvc)
-	}
-	if fileSvc != nil {
-		fileSvc.On("WithClient", mock.Anything, mock.Anything, mock.Anything).Return(fileSvc)
-	}
 	// WSS is used in NoteHandler for broadcasting
 	wss := pkgapp.NewWebsocketServer(pkgapp.WSConfig{}, testApp)
 	return NewNoteHandler(testApp, wss)

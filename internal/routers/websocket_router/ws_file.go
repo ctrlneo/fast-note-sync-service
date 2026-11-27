@@ -158,7 +158,7 @@ func (h *FileWSHandler) FileUploadCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "FileUploadCheck", params.Path, params.Vault)
 
@@ -167,7 +167,7 @@ func (h *FileWSHandler) FileUploadCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
 	// 检查文件更新状态
-	fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	fileService := h.App.FileService
 	updateMode, fileSvc, err := fileService.UploadCheck(ctx, c.User.UID, params)
 
 	if err != nil {
@@ -225,7 +225,7 @@ func (h *FileWSHandler) FileUploadChunkBinary(c *pkgapp.WebsocketClient, data []
 	// Check if context is cancelled (connection might be closed)
 	// 检查 context 是否已取消（连接可能已关闭）
 	select {
-	case <-c.Context().Done():
+	case <-c.ContextWithClient().Done():
 		h.logInfo(c, "FileUploadChunkBinary: context cancelled, skipping chunk processing")
 		return
 	default:
@@ -355,7 +355,7 @@ func (h *FileWSHandler) FileUploadChunkBinary(c *pkgapp.WebsocketClient, data []
 		}
 		session.FileHandle = nil // Avoid double closing during cleanup // 避免再次清理时重复关闭
 
-		ctx := c.Context()
+		ctx := c.ContextWithClient()
 
 		// Check and create vault, internally uses SF to merge concurrent requests, avoiding duplicate creation issues
 		// 检查并创建仓库，内部使用SF合并并发请求, 避免重复创建问题
@@ -376,7 +376,7 @@ func (h *FileWSHandler) FileUploadChunkBinary(c *pkgapp.WebsocketClient, data []
 
 		// Update or create file record (DAO layer will automatically move temp file from SavePath to f_{id} folder)
 		// 更新或创建 file 记录 (DAO 层会自动将 SavePath 里的临时文件移动到 f_{id} 文件夹)
-		fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
+		fileService := h.App.FileService
 		_, fileSvc, err := fileService.UploadComplete(ctx, c.User.UID, svcParams)
 
 		if err != nil {
@@ -444,7 +444,7 @@ func (h *FileWSHandler) FileDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "FileDelete", params.Path, params.Vault)
 
@@ -453,7 +453,7 @@ func (h *FileWSHandler) FileDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 
 	// Execute deletion logic
 	// 执行删除逻辑
-	fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	fileService := h.App.FileService
 	fileSvc, err := fileService.Delete(ctx, c.User.UID, params)
 
 	if err != nil {
@@ -506,8 +506,8 @@ func (h *FileWSHandler) FileRename(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 		}
 	}
 
-	fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
-	oldFile, newFile, err := fileService.Rename(c.Context(), uid, params)
+	fileService := h.App.FileService
+	oldFile, newFile, err := fileService.Rename(c.ContextWithClient(), uid, params)
 	if err != nil {
 		// If DB record not found but we have an active session redirecting the upload, bypass the DB error.
 		// 如果数据库找不到记录，但是我们在内存中重定向了活跃上传会话，则忽略数据库错误，伪造成功响应且不进行广播。
@@ -560,7 +560,7 @@ func (h *FileWSHandler) FileChunkDownload(c *pkgapp.WebsocketClient, msg *pkgapp
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "FileChunkDownload", params.Path, params.Vault)
 
@@ -569,7 +569,7 @@ func (h *FileWSHandler) FileChunkDownload(c *pkgapp.WebsocketClient, msg *pkgapp
 
 	// Get file info
 	// 获取文件信息
-	fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	fileService := h.App.FileService
 	fileSvc, err := fileService.Get(ctx, c.User.UID, params)
 
 	if err != nil {
@@ -718,7 +718,7 @@ func (h *FileWSHandler) FileSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 }
 
 func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSyncRequest) {
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "FileSync", "", params.Vault)
 
@@ -727,7 +727,7 @@ func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSy
 
 	// Get list of changed files after last sync
 	// 获取最后一次同步后的变更文件列表
-	fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	fileService := h.App.FileService
 
 	// Record sync start time before querying to avoid missing writes that occur during query processing.
 	// 查询前记录同步开始时间，防止查询处理期间的写入被遗漏（经典增量同步快照时间戳方案）。
@@ -1321,7 +1321,7 @@ func (h *FileWSHandler) handleFileChunkDownloadSendChunks(c *pkgapp.WebsocketCli
 
 	// Create timeout context, based on WebSocket connection context
 	// 创建超时上下文，基于 WebSocket 连接的 context
-	ctx, cancel := context.WithTimeout(c.Context(), timeout)
+	ctx, cancel := context.WithTimeout(c.ContextWithClient(), timeout)
 	defer cancel()
 
 	// Open file
@@ -1419,11 +1419,11 @@ func (h *FileWSHandler) FileRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "FileRePush", params.Path, params.Vault)
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 	// 获取或创建仓库
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
-	fileSvc, err := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion()).Get(ctx, c.User.UID, params)
+	fileSvc, err := h.App.FileService.Get(ctx, c.User.UID, params)
 	if err != nil {
 		h.App.Logger().Debug("websocket_router.file.FileRePush.Get: record not found or error, proceeding to send delete",
 			zap.String(logger.FieldTraceID, c.TraceID),

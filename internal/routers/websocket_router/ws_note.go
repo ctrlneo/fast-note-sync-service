@@ -81,9 +81,9 @@ func (h *NoteWSHandler) NoteModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "NoteModify", params.Path, params.Vault)
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
-	noteSvc := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	noteSvc := h.App.NoteService
 
 	// Check and create vault, internally uses SF to merge concurrent requests, avoiding duplicate creation issues
 	// 检查并创建仓库，内部使用SF合并并发请求, 避免重复创建问题
@@ -491,9 +491,9 @@ func (h *NoteWSHandler) NoteModifyCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
-	noteSvc := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	noteSvc := h.App.NoteService
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "NoteModifyCheck", params.Path, params.Vault)
 
@@ -568,9 +568,9 @@ func (h *NoteWSHandler) NoteDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "NoteDelete", params.Path, params.Vault)
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
-	noteSvc := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	noteSvc := h.App.NoteService
 
 	// Check and create vault, internally uses SF to merge concurrent requests, avoiding duplicate creation issues
 	// 检查并创建仓库，内部使用SF合并并发请求, 避免重复创建问题
@@ -631,7 +631,7 @@ func (h *NoteWSHandler) NoteRename(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "NoteRename", params.Path, params.Vault)
 
 	uid := c.User.UID
-	oldNote, newNote, err := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion()).Rename(c.Context(), uid, params)
+	oldNote, newNote, err := h.App.NoteService.Rename(c.ContextWithClient(), uid, params)
 	if err != nil {
 		h.respondError(c, code.ErrorRenameNoteTargetExist, err, "websocket_router.note.NoteRename.Rename")
 		return
@@ -670,7 +670,7 @@ func (h *NoteWSHandler) NoteRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "NoteRePush", params.Path, params.Vault)
 
 	uid := c.User.UID
-	note, err := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion()).Get(c.Context(), uid, params)
+	note, err := h.App.NoteService.Get(c.ContextWithClient(), uid, params)
 	if err != nil {
 		h.App.Logger().Debug("websocket_router.note.NoteRePush.Get: record not found or error, proceeding to send delete",
 			zap.String(logger.FieldTraceID, c.TraceID),
@@ -795,9 +795,9 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 // doNoteSync 执行笔记差量同步核心逻辑（原 NoteSync 函数体）
 // doNoteSync runs the core note differential sync logic (original NoteSync body)
 func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSyncRequest) {
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
-	noteSvc := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	noteSvc := h.App.NoteService
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "NoteSync", "", params.Vault)
 
@@ -1259,7 +1259,7 @@ func (h *NoteWSHandler) UserInfo(c *pkgapp.WebsocketClient, uid int64) (*pkgapp.
 
 	// Use WebSocket connection's long-lived context
 	// 使用 WebSocket 连接的长生命周期 context
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 	user, err := h.App.UserService.GetInfo(ctx, uid)
 
 	var userEntity *pkgapp.UserSelectEntity

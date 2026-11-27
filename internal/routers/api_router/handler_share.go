@@ -561,26 +561,18 @@ func (h *ShareHandler) logError(ctx context.Context, method string, err error) {
 	)
 }
 func (h *ShareHandler) contextScope(c *gin.Context) string {
-	if s, ok := c.Get("scope"); ok {
-		if str, ok := s.(string); ok {
-			return str
-		}
-	}
-	return ""
+	p, _ := pkgapp.PrincipalFromGin(c)
+	return p.Scope
 }
 
 func (h *ShareHandler) contextVaults(c *gin.Context) string {
-	if v, ok := c.Get("vaults"); ok {
-		if str, ok := v.(string); ok {
-			return str
-		}
-	}
-	return ""
+	p, _ := pkgapp.PrincipalFromGin(c)
+	return p.Vaults
 }
 
 func (h *ShareHandler) hasShareResourcePerm(c *gin.Context, resType string, isWrite bool) bool {
-	scopeStr := h.contextScope(c)
-	if scopeStr == "" {
+	p, _ := pkgapp.PrincipalFromGin(c)
+	if p.Scope == "" {
 		return true
 	}
 	var fn string
@@ -600,17 +592,7 @@ func (h *ShareHandler) hasShareResourcePerm(c *gin.Context, resType string, isWr
 	default:
 		return false
 	}
-	reqClient := ""
-	if rc, ok := c.Get("req_client_type"); ok {
-		reqClient, _ = rc.(string)
-	}
-	if reqClient == "" {
-		reqClient = c.GetHeader("x-client")
-	}
-	if reqClient == "" {
-		reqClient = c.Query("client")
-	}
-	return pkgapp.VerifyPermissions(scopeStr, "rest", reqClient, fn)
+	return p.Can("rest", fn)
 }
 
 // hasShareResourcesPerm verifies permission for both primaryType and every resource type

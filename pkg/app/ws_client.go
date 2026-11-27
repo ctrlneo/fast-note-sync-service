@@ -179,6 +179,48 @@ func (c *WebsocketClient) IsKicked() bool {
 	return c.kicked.Load()
 }
 
+// Principal builds a live, concurrency-safe authorization Principal snapshot for this WS connection.
+func (c *WebsocketClient) Principal() Principal {
+	if c == nil {
+		return Principal{}
+	}
+	c.infoMu.RLock()
+	p := Principal{
+		TokenID:    c.TokenID,
+		Scope:      c.Scope,
+		Vaults:     c.Vaults,
+		ClientType: c.clientType,
+	}
+	c.infoMu.RUnlock()
+	if c.User != nil {
+		p.UID = c.User.UID
+	}
+	return p
+}
+
+// ContextWithClient returns the connection context enriched with live ClientInfo and Principal.
+func (c *WebsocketClient) ContextWithClient() context.Context {
+	ctx := c.Context()
+	c.infoMu.RLock()
+	info := ClientInfo{
+		Type:    c.clientType,
+		Name:    c.clientName,
+		Version: c.clientVersion,
+	}
+	p := Principal{
+		TokenID:    c.TokenID,
+		Scope:      c.Scope,
+		Vaults:     c.Vaults,
+		ClientType: c.clientType,
+	}
+	c.infoMu.RUnlock()
+	if c.User != nil {
+		p.UID = c.User.UID
+	}
+	ctx = WithPrincipal(ctx, p)
+	return WithClientInfo(ctx, info)
+}
+
 // setClientInfo atomically updates all client-reported connection metadata under infoMu.
 func (c *WebsocketClient) setClientInfo(name, clientType, version string, platform map[string]bool, offlineSyncStrategy string, useProtobuf bool) {
 	c.infoMu.Lock()

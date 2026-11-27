@@ -140,11 +140,12 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 				return ctx.Err()
 			default:
 			}
-			if c.User == nil || c.User.UID <= 0 {
+			p := c.Principal()
+			if !p.IsAuthenticated() {
 				c.ToResponse(code.ErrorNotUserAuthToken)
 				return nil
 			}
-			if !VerifyPermissions(c.GetScope(), "ws", c.ClientType(), "file_w") {
+			if !p.Can("ws", "file_w") {
 				log(LogWarn, "WS OnMessage Binary Permission Denied", zap.String("prefix", prefix), zap.String("uid", clientUIDString(c)))
 				c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied: binary " + prefix))
 				return nil

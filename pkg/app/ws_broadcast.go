@@ -9,7 +9,6 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/json"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/lxzan/gws"
 )
 
@@ -71,24 +70,23 @@ func vaultString(v any) string {
 // to receive a broadcast for the given vault and action, enforcing both Vaults
 // allowlist and resource read permissions.
 func shouldReceiveBroadcast(uc *WebsocketClient, vault string, action string) bool {
-	if uc == nil || uc.User == nil || uc.User.UID <= 0 || uc.kicked.Load() {
+	if uc == nil || uc.IsKicked() {
 		return false
 	}
-	vaults := uc.GetVaults()
-	if vaults != "" {
-		// Vault-restricted client: fail closed when vault is absent or not permitted
-		if vault == "" || !util.VerifyVaultAccess(vaults, vault) {
-			return false
-		}
+	p := uc.Principal()
+	if !p.IsAuthenticated() {
+		return false
 	}
-	scope := uc.GetScope()
-	if scope != "" {
+	if !p.CanAccessVault(vault) {
+		return false
+	}
+	if p.Scope != "" {
 		if reqFn := broadcastRequiredReadFunction(action); reqFn != "" {
-			if !VerifyPermissions(scope, "ws", uc.ClientType(), reqFn) {
+			if !p.Can("ws", reqFn) {
 				return false
 			}
 		} else if action == "ShareSyncRefresh" {
-			if !VerifyPermissions(scope, "ws", uc.ClientType(), "note_r") && !VerifyPermissions(scope, "ws", uc.ClientType(), "file_r") {
+			if !p.CanAny("ws", "note_r", "file_r") {
 				return false
 			}
 		}

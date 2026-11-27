@@ -213,6 +213,10 @@ func (s *noteService) WithClient(clientType, name, version string) NoteService {
 	}
 }
 
+func (s *noteService) clientInfo(ctx context.Context) (string, string, string) {
+	return app.ResolveClientInfo(ctx, s.clientType, s.clientName, s.clientVer)
+}
+
 // domainToDTO converts domain model to DTO
 // domainToDTO 将领域模型转换为 DTO
 func (s *noteService) domainToDTO(note *domain.Note) *dto.NoteDTO {
@@ -423,7 +427,8 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				note.Mtime = params.Mtime
 				// Log mtime-only update // 记录仅 mtime 变更日志
 				if s.syncLogService != nil {
-					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionModify, "mtime", note.Path, note.PathHash, s.clientType, s.clientName, s.clientVer, note.Size)
+					cType, cName, cVer := s.clientInfo(ctx)
+					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionModify, "mtime", note.Path, note.PathHash, cType, cName, cVer, note.Size)
 				}
 				return &result{isNew: isNew, dto: s.domainToDTO(note)}, nil
 			}
@@ -436,15 +441,16 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				action = domain.NoteActionModify
 			}
 
+			cType, cName, cVer := s.clientInfo(ctx)
 			// Update note // 更新笔记
 			note.VaultID = vaultID
 			note.Path = params.Path
 			note.PathHash = params.PathHash
 			note.Content = params.Content
 			note.ContentHash = params.ContentHash
-			note.ClientName = s.clientName
-			note.ClientType = s.clientType
-			note.ClientVersion = s.clientVer
+			note.ClientName = cName
+			note.ClientType = cType
+			note.ClientVersion = cVer
 			note.Size = int64(len(params.Content))
 			note.Mtime = params.Mtime
 			note.Ctime = params.Ctime
@@ -459,7 +465,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 
 			// Log content modify // 记录内容变更日志
 			if s.syncLogService != nil {
-				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
+				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, cType, cName, cVer, updated.Size)
 			}
 
 			dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
@@ -477,15 +483,16 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 
 		// Create new note // 创建新笔记
 		isNew = true
+		cType, cName, cVer := s.clientInfo(ctx)
 		newNote := &domain.Note{
 			VaultID:       vaultID,
 			Path:          params.Path,
 			PathHash:      params.PathHash,
 			Content:       params.Content,
 			ContentHash:   params.ContentHash,
-			ClientName:    s.clientName,
-			ClientType:    s.clientType,
-			ClientVersion: s.clientVer,
+			ClientName:    cName,
+			ClientType:    cType,
+			ClientVersion: cVer,
 			Size:          int64(len(params.Content)),
 			Mtime:         params.Mtime,
 			Ctime:         params.Ctime,
@@ -499,7 +506,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 
 		// Log create // 记录新建日志
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVer, created.Size)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionCreate, "", created.Path, created.PathHash, cType, cName, cVer, created.Size)
 		}
 
 		dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
@@ -541,11 +548,12 @@ func (s *noteService) Delete(ctx context.Context, uid int64, params *dto.NoteDel
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
+	cType, cName, cVer := s.clientInfo(ctx)
 	// Update to deleted status // 更新为删除状态
 	note.Action = domain.NoteActionDelete
-	note.ClientName = s.clientName
-	note.ClientType = s.clientType
-	note.ClientVersion = s.clientVer
+	note.ClientName = cName
+	note.ClientType = cType
+	note.ClientVersion = cVer
 	note.Rename = 0
 
 	err = s.noteRepo.UpdateDelete(ctx, note, uid)
@@ -565,7 +573,7 @@ func (s *noteService) Delete(ctx context.Context, uid int64, params *dto.NoteDel
 
 	// Log soft delete // 记录软删除日志
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionSoftDelete, "", note.Path, note.PathHash, s.clientType, s.clientName, s.clientVer, note.Size)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionSoftDelete, "", note.Path, note.PathHash, cType, cName, cVer, note.Size)
 	}
 
 	// note 已经是 UpdateDelete 写入后的准确状态（UpdateDelete 会把实际写入的
@@ -601,11 +609,12 @@ func (s *noteService) Restore(ctx context.Context, uid int64, params *dto.NoteRe
 		return nil, code.ErrorNoteNotFound
 	}
 
+	cType, cName, cVer := s.clientInfo(ctx)
 	// Update to modified status and update modification time // 更新为修改状态 并更新修改时间
 	note.Action = domain.NoteActionModify
-	note.ClientName = s.clientName
-	note.ClientType = s.clientType
-	note.ClientVersion = s.clientVer
+	note.ClientName = cName
+	note.ClientType = cType
+	note.ClientVersion = cVer
 	note.Mtime = time.Now().UnixMilli()
 	note.Rename = 0
 
@@ -616,7 +625,7 @@ func (s *noteService) Restore(ctx context.Context, uid int64, params *dto.NoteRe
 
 	// Log restore // 记录恢复日志
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionRestore, "", note.Path, note.PathHash, s.clientType, s.clientName, s.clientVer, note.Size)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionRestore, "", note.Path, note.PathHash, cType, cName, cVer, note.Size)
 	}
 
 	// Re-fetch the updated note
@@ -687,13 +696,14 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
 		}
 
+		cType, cName, cVer := s.clientInfo(ctx)
 		// 3. Mark old note as deleted with rename flag
 		// 3. 标记旧笔记删除并带上重命名标志
 		n.Action = domain.NoteActionDelete
 		n.Rename = 1
-		n.ClientName = s.clientName
-		n.ClientType = s.clientType
-		n.ClientVersion = s.clientVer
+		n.ClientName = cName
+		n.ClientType = cType
+		n.ClientVersion = cVer
 		n.UpdatedTimestamp = timex.Now().UnixMilli()
 		oldNote, err := s.noteRepo.Update(ctx, n, uid)
 		if err != nil {
@@ -718,9 +728,9 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 			existNote.ContentHash = n.ContentHash
 			existNote.Version = n.Version
 			existNote.Mtime = n.Mtime // Preserve original mtime // 保留原始修改时间
-			existNote.ClientName = s.clientName
-			existNote.ClientType = s.clientType
-			existNote.ClientVersion = s.clientVer
+			existNote.ClientName = cName
+			existNote.ClientType = cType
+			existNote.ClientVersion = cVer
 			existNote.UpdatedTimestamp = timex.Now().UnixMilli()
 			newNoteCreated, err = s.noteRepo.Update(ctx, existNote, uid)
 		} else {
@@ -733,9 +743,9 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 				FID:              n.FID,
 				Ctime:            n.Ctime,
 				Mtime:            n.Mtime, // Preserve original mtime // 保留原始修改时间
-				ClientName:       s.clientName,
-				ClientType:       s.clientType,
-				ClientVersion:    s.clientVer,
+				ClientName:       cName,
+				ClientType:       cType,
+				ClientVersion:    cVer,
 				UpdatedTimestamp: timex.Now().UnixMilli(),
 				Content:          n.Content,
 				ContentHash:      n.ContentHash,
@@ -756,7 +766,7 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 
 		// Log rename // 记录重命名日志
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionRename, "path", newNoteCreated.Path, newNoteCreated.PathHash, s.clientType, s.clientName, s.clientVer, newNoteCreated.Size)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionRename, "path", newNoteCreated.Path, newNoteCreated.PathHash, cType, cName, cVer, newNoteCreated.Size)
 		}
 
 		dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
@@ -1367,8 +1377,9 @@ func (s *noteService) RecycleClear(ctx context.Context, uid int64, params *dto.N
 
 	// Log permanent delete for each item // 为每一项记录彻底删除日志
 	if s.syncLogService != nil {
+		cType, cName, cVer := s.clientInfo(ctx)
 		for _, n := range notesToDelete {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionDelete, "", n.Path, n.PathHash, s.clientType, s.clientName, s.clientVer, n.Size)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionDelete, "", n.Path, n.PathHash, cType, cName, cVer, n.Size)
 		}
 	}
 

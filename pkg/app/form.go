@@ -12,7 +12,6 @@ import (
 	ut "github.com/go-playground/universal-translator"
 	"github.com/go-playground/validator/v10"
 	"github.com/haierkeys/fast-note-sync-service/pkg/json"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 type ValidError struct {
@@ -103,15 +102,13 @@ func BindAndValid(c *gin.Context, obj interface{}) (bool, ValidErrors) {
 
 	// Defense-in-depth: enforce token vault allowlist against the actually bound DTO Vault field
 	// 纵深防御：对实际绑定到 DTO 的 Vault 字段二次校验白名单，防止 Query/Body 参数污染绕过中间件
-	if allowedVaults, ok := c.Get("vaults"); ok {
-		if vaultsStr, ok := allowedVaults.(string); ok && vaultsStr != "" {
-			if boundVault := extractBoundVaultField(obj); boundVault != "" && !util.VerifyVaultAccess(vaultsStr, boundVault) {
-				errs = append(errs, &ValidError{
-					Key:     "vault",
-					Message: "Vault access restricted: " + boundVault,
-				})
-				return false, errs
-			}
+	if p, ok := PrincipalFromGin(c); ok && p.HasVaultRestriction() {
+		if boundVault := extractBoundVaultField(obj); boundVault != "" && !p.CanAccessVault(boundVault) {
+			errs = append(errs, &ValidError{
+				Key:     "vault",
+				Message: "Vault access restricted: " + boundVault,
+			})
+			return false, errs
 		}
 	}
 

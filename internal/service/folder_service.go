@@ -83,11 +83,22 @@ func (s *folderService) domainToDTO(f *domain.Folder) *dto.FolderDTO {
 }
 
 func (s *folderService) WithClient(clientType, clientName, clientVersion string) FolderService {
-	ns := *s
-	ns.clientType = clientType
-	ns.clientName = clientName
-	ns.clientVersion = clientVersion
-	return &ns
+	return &folderService{
+		folderRepo:     s.folderRepo,
+		noteRepo:       s.noteRepo,
+		fileRepo:       s.fileRepo,
+		vaultService:   s.vaultService,
+		sf:             s.sf,
+		dispatcher:     s.dispatcher,
+		syncLogService: s.syncLogService,
+		clientType:     clientType,
+		clientName:     clientName,
+		clientVersion:  clientVersion,
+	}
+}
+
+func (s *folderService) clientInfo(ctx context.Context) (string, string, string) {
+	return app.ResolveClientInfo(ctx, s.clientType, s.clientName, s.clientVersion)
 }
 
 func (s *folderService) List(ctx context.Context, uid int64, params *dto.FolderListRequest) ([]*dto.FolderDTO, error) {
@@ -155,7 +166,8 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFolder, TriggerGitSync: false})
 
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", f.Path, f.PathHash, cType, cName, cVer, 0)
 	}
 
 	return s.domainToDTO(f), nil
@@ -196,7 +208,8 @@ func (s *folderService) Delete(ctx context.Context, uid int64, params *dto.Folde
 	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFolder, TriggerGitSync: false})
 
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, cType, cName, cVer, 0)
 	}
 
 	return s.domainToDTO(f), nil
@@ -241,6 +254,7 @@ func (s *folderService) DeleteTree(ctx context.Context, uid int64, params *dto.F
 		return nil, code.ErrorFileListFailed.WithDetails(err.Error())
 	}
 
+	cType, cName, cVer := s.clientInfo(ctx)
 	now := timex.Now().UnixMilli()
 	for _, n := range notes {
 		n.Action = domain.NoteActionDelete
@@ -250,7 +264,7 @@ func (s *folderService) DeleteTree(ctx context.Context, uid int64, params *dto.F
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
 		}
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionSoftDelete, "", n.Path, n.PathHash, s.clientType, s.clientName, s.clientVersion, n.Size)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionSoftDelete, "", n.Path, n.PathHash, cType, cName, cVer, n.Size)
 		}
 	}
 
@@ -262,7 +276,7 @@ func (s *folderService) DeleteTree(ctx context.Context, uid int64, params *dto.F
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
 		}
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionSoftDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, f.Size)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionSoftDelete, "", f.Path, f.PathHash, cType, cName, cVer, f.Size)
 		}
 	}
 
@@ -281,7 +295,7 @@ func (s *folderService) DeleteTree(ctx context.Context, uid int64, params *dto.F
 			return nil, code.ErrorFolderDeleteFailed.WithDetails(err.Error())
 		}
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, cType, cName, cVer, 0)
 		}
 	}
 
@@ -402,7 +416,8 @@ func (s *folderService) Rename(ctx context.Context, uid int64, params *dto.Folde
 	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFolder, TriggerGitSync: false})
 
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionRename, "path", newFolderCreated.Path, newFolderCreated.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionRename, "path", newFolderCreated.Path, newFolderCreated.PathHash, cType, cName, cVer, 0)
 	}
 
 	return s.domainToDTO(oldFolder), s.domainToDTO(newFolderCreated), nil
@@ -575,7 +590,8 @@ func (s *folderService) ensurePathFIDSingle(ctx context.Context, uid int64, vaul
 			}
 
 			if s.syncLogService != nil {
-				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+				cType, cName, cVer := s.clientInfo(ctx)
+				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", f.Path, f.PathHash, cType, cName, cVer, 0)
 			}
 			return f.ID, nil
 		}
@@ -590,7 +606,8 @@ func (s *folderService) ensurePathFIDSingle(ctx context.Context, uid int64, vaul
 		}
 
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionRestore, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+			cType, cName, cVer := s.clientInfo(ctx)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionRestore, "", f.Path, f.PathHash, cType, cName, cVer, 0)
 		}
 		return f.ID, nil
 	}
@@ -683,7 +700,8 @@ func (s *folderService) CleanupEmptyAncestors(ctx context.Context, uid int64, va
 				return code.ErrorFolderDeleteFailed.WithDetails(err.Error())
 			}
 			if s.syncLogService != nil {
-				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+				cType, cName, cVer := s.clientInfo(ctx)
+				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, cType, cName, cVer, 0)
 			}
 		}
 

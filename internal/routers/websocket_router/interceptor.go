@@ -7,7 +7,6 @@ import (
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/json"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -51,7 +50,8 @@ func checkAuth(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger interface {
 	Warn(string, ...zapcore.Field)
 }) bool {
-	if c.Vaults == "" {
+	p := c.Principal()
+	if !p.HasVaultRestriction() {
 		return true
 	}
 	if msg.Type == ClientReceiveInfo {
@@ -92,7 +92,7 @@ func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, l
 	if targetVault == "" && isSyncPageAckAction(msg.Type) {
 		return true
 	}
-	if targetVault == "" || !util.VerifyVaultAccess(c.Vaults, targetVault) {
+	if !p.CanAccessVault(targetVault) {
 		logger.Warn("WS OnMessage Vault Restricted",
 			zap.String("Type", msg.Type),
 			zap.String("uid", c.User.ID),
@@ -122,7 +122,7 @@ func checkRBAC(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 	if function == "" {
 		return true // 无需权限检查的消息类型，直接放行 / message type requires no RBAC check
 	}
-	if pkgapp.VerifyPermissions(c.Scope, "ws", c.ClientType(), function) {
+	if c.Principal().Can("ws", function) {
 		return true
 	}
 	logger.Warn("WS OnMessage Permission Denied",
@@ -258,7 +258,7 @@ func triggerRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, func
 	}
 	// Do not leak server-side content via compensating RePush unless the client holds read permission
 	// 若客户端不具备对应资源的读权限，拒绝写入后不得通过补偿 RePush 回传正文
-	if readFn := resolveRBACFunction(rePushAction); readFn != "" && !pkgapp.VerifyPermissions(c.Scope, "ws", c.ClientType(), readFn) {
+	if readFn := resolveRBACFunction(rePushAction); readFn != "" && !c.Principal().Can("ws", readFn) {
 		return
 	}
 	if c.Server == nil {

@@ -109,13 +109,13 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 // doFolderSync 执行文件夹差量同步核心逻辑（原 FolderSync 函数体）
 // doFolderSync runs the core folder differential sync logic
 func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.FolderSyncRequest) {
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 	uid := c.User.UID
 
 	// Check and create vault
 	h.App.VaultService.GetOrCreate(ctx, uid, params.Vault)
 
-	folderSvc := h.App.GetFolderService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	folderSvc := h.App.FolderService
 
 	var cFolders map[string]dto.FolderSyncCheckRequest = make(map[string]dto.FolderSyncCheckRequest)
 	var cFoldersKeys map[string]struct{} = make(map[string]struct{}, 0)
@@ -379,7 +379,7 @@ func (h *FolderWSHandler) FolderModify(c *pkgapp.WebsocketClient, msg *pkgapp.We
 	}
 
 	uid := c.User.UID
-	folder, err := h.App.GetFolderService(c.ClientType(), c.ClientName(), c.ClientVersion()).UpdateOrCreate(c.Context(), uid, params)
+	folder, err := h.App.FolderService.UpdateOrCreate(c.ContextWithClient(), uid, params)
 	if err != nil {
 		h.respondError(c, code.ErrorFolderModifyOrCreateFailed, err, "websocket_router.folder.FolderModify.UpdateOrCreate")
 		return
@@ -412,7 +412,7 @@ func (h *FolderWSHandler) FolderDelete(c *pkgapp.WebsocketClient, msg *pkgapp.We
 	}
 
 	uid := c.User.UID
-	folder, err := h.App.GetFolderService(c.ClientType(), c.ClientName(), c.ClientVersion()).Delete(c.Context(), uid, params)
+	folder, err := h.App.FolderService.Delete(c.ContextWithClient(), uid, params)
 	if err != nil {
 		h.respondError(c, code.ErrorFolderDeleteFailed, err, "websocket_router.folder.FolderDelete.Delete")
 		return
@@ -445,8 +445,8 @@ func (h *FolderWSHandler) FolderRename(c *pkgapp.WebsocketClient, msg *pkgapp.We
 	}
 
 	uid := c.User.UID
-	folderSvc := h.App.GetFolderService(c.ClientType(), c.ClientName(), c.ClientVersion())
-	oldFolder, newFolder, err := folderSvc.Rename(c.Context(), uid, params)
+	folderSvc := h.App.FolderService
+	oldFolder, newFolder, err := folderSvc.Rename(c.ContextWithClient(), uid, params)
 	if err != nil {
 		h.respondError(c, code.ErrorFolderRenameFailed, err, "websocket_router.folder.FolderRename.Rename")
 		return

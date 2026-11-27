@@ -124,6 +124,10 @@ func (s *settingService) WithClient(clientType, name, version string) SettingSer
 	}
 }
 
+func (s *settingService) clientInfo(ctx context.Context) (string, string, string) {
+	return pkgapp.ResolveClientInfo(ctx, s.clientType, s.clientName, s.clientVer)
+}
+
 // domainToDTO converts domain model to DTO
 // domainToDTO 将领域模型转换为 DTO
 func (s *settingService) domainToDTO(setting *domain.Setting) *dto.SettingDTO {
@@ -236,7 +240,8 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 				setting.Mtime = params.Mtime
 				// Log mtime-only update // 记录仅 mtime 变更日志
 				if s.syncLogService != nil {
-					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionModify, "mtime", setting.Path, setting.PathHash, s.clientType, s.clientName, s.clientVer, int64(len(setting.Content)))
+					cType, cName, cVer := s.clientInfo(ctx)
+					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionModify, "mtime", setting.Path, setting.PathHash, cType, cName, cVer, int64(len(setting.Content)))
 				}
 				return &result{isNew: false, dto: s.domainToDTO(setting)}, nil
 			}
@@ -269,7 +274,8 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 
 			// Log content modify // 记录内容变更日志
 			if s.syncLogService != nil {
-				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
+				cType, cName, cVer := s.clientInfo(ctx)
+				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, cType, cName, cVer, updated.Size)
 			}
 
 			return &result{isNew: false, dto: s.domainToDTO(updated)}, nil
@@ -296,7 +302,8 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 
 		// Log create // 记录新建日志
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVer, created.Size)
+			cType, cName, cVer := s.clientInfo(ctx)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionCreate, "", created.Path, created.PathHash, cType, cName, cVer, created.Size)
 		}
 
 		return &result{isNew: true, dto: s.domainToDTO(created)}, nil
@@ -348,7 +355,8 @@ func (s *settingService) Delete(ctx context.Context, uid int64, params *dto.Sett
 
 	// Log soft delete // 记录软删除日志
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionSoftDelete, "", setting.Path, setting.PathHash, s.clientType, s.clientName, s.clientVer, 0)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionSoftDelete, "", setting.Path, setting.PathHash, cType, cName, cVer, 0)
 	}
 
 	return s.domainToDTO(updated), nil
@@ -505,7 +513,8 @@ func (s *settingService) Rename(ctx context.Context, uid int64, params *dto.Sett
 
 	// Log rename // 记录重命名日志
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionRename, "path", newSettingCreated.Path, newSettingCreated.PathHash, s.clientType, s.clientName, s.clientVer, newSettingCreated.Size)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionRename, "path", newSettingCreated.Path, newSettingCreated.PathHash, cType, cName, cVer, newSettingCreated.Size)
 	}
 
 	return s.domainToDTO(newSettingCreated), nil

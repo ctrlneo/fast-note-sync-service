@@ -77,16 +77,7 @@ func NewMCPHandler(appContainer *app.App, wss *pkgapp.WebsocketServer) *MCPHandl
 		mcpserver.WithKeepAliveInterval(pingInterval),
 		sseLocalhostOption,
 		mcpserver.WithSSEContextFunc(func(ctx context.Context, r *http.Request) context.Context {
-			if val := r.Context().Value("uid"); val != nil {
-				ctx = context.WithValue(ctx, "uid", val)
-			}
-			if val := r.Context().Value("scope"); val != nil {
-				ctx = context.WithValue(ctx, "scope", val)
-			}
-			if val := r.Context().Value("vaults"); val != nil {
-				ctx = context.WithValue(ctx, "vaults", val)
-			}
-			return contextWithMCPRequestInfo(ctx, r, cfg)
+			return forwardMCPContext(ctx, r, cfg)
 		}),
 	}
 	if cfg.OAuth.Enabled {
@@ -99,18 +90,7 @@ func NewMCPHandler(appContainer *app.App, wss *pkgapp.WebsocketServer) *MCPHandl
 	streamableOptions := []mcpserver.StreamableHTTPOption{
 		streamableLocalhostOption,
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
-			// uid, scope, and vaults are pre-injected into the request context by HandleStreamableHTTP
-			// before calling ServeHTTP, so we forward all of them here.
-			if val := r.Context().Value("uid"); val != nil {
-				ctx = context.WithValue(ctx, "uid", val)
-			}
-			if val := r.Context().Value("scope"); val != nil {
-				ctx = context.WithValue(ctx, "scope", val)
-			}
-			if val := r.Context().Value("vaults"); val != nil {
-				ctx = context.WithValue(ctx, "vaults", val)
-			}
-			return contextWithMCPRequestInfo(ctx, r, cfg)
+			return forwardMCPContext(ctx, r, cfg)
 		}),
 	}
 	if cfg.OAuth.Enabled {
@@ -132,16 +112,57 @@ func mcpLocalhostProtectionOptions(disable bool) (mcpserver.SSEOption, mcpserver
 	return mcpserver.WithSSEDisableLocalhostProtection(disable), mcpserver.WithDisableLocalhostProtection(disable)
 }
 
-func (h *MCPHandler) HandleSSE(c *gin.Context) {
+func forwardMCPContext(ctx context.Context, r *http.Request, cfg *app.AppConfig) context.Context {
+	if p, ok := pkgapp.PrincipalFromContext(r.Context()); ok {
+		ctx = pkgapp.WithPrincipal(ctx, p)
+		if p.UID > 0 {
+			ctx = context.WithValue(ctx, "uid", p.UID)
+		}
+		if p.Scope != "" {
+			ctx = context.WithValue(ctx, "scope", p.Scope)
+		}
+		if p.Vaults != "" {
+			ctx = context.WithValue(ctx, "vaults", p.Vaults)
+		}
+	} else {
+		if val := r.Context().Value("uid"); val != nil {
+			ctx = context.WithValue(ctx, "uid", val)
+		}
+		if val := r.Context().Value("scope"); val != nil {
+			ctx = context.WithValue(ctx, "scope", val)
+		}
+		if val := r.Context().Value("vaults"); val != nil {
+			ctx = context.WithValue(ctx, "vaults", val)
+		}
+	}
+	return contextWithMCPRequestInfo(ctx, r, cfg)
+}
+
+func injectMCPPrincipal(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	p, ok := pkgapp.PrincipalFromGin(c)
 	uid := pkgapp.GetUID(c)
-	ctx := context.WithValue(c.Request.Context(), "uid", uid)
+	if uid > 0 && p.UID == 0 {
+		p.UID = uid
+		ok = true
+	}
+	if ok {
+		ctx = pkgapp.WithPrincipal(ctx, p)
+	}
+	// Retain legacy string keys for backward compatibility with existing MCP context tests.
+	ctx = context.WithValue(ctx, "uid", uid)
+	if p.Scope != "" {
+		ctx = context.WithValue(ctx, "scope", p.Scope)
+	}
+	if p.Vaults != "" {
+		ctx = context.WithValue(ctx, "vaults", p.Vaults)
+	}
+	return ctx
+}
+
+func (h *MCPHandler) HandleSSE(c *gin.Context) {
+	ctx := injectMCPPrincipal(c)
 	ctx = contextWithMCPRequestInfo(ctx, c.Request, h.config())
-	if scope, ok := c.Get("scope"); ok {
-		ctx = context.WithValue(ctx, "scope", scope)
-	}
-	if vaults, ok := c.Get("vaults"); ok {
-		ctx = context.WithValue(ctx, "vaults", vaults)
-	}
 
 	// Set SSE headers
 	// 设置 SSE 响应头
@@ -236,6 +257,18 @@ func contextWithMCPRequestInfo(ctx context.Context, r *http.Request, cfg *app.Ap
 		ctx = context.WithValue(ctx, "client_version", clientVersion)
 	}
 
+	ctx = pkgapp.WithClientInfo(ctx, pkgapp.ClientInfo{
+		Type:    clientType,
+		Name:    clientName,
+		Version: clientVersion,
+	})
+	if clientType != "" {
+		if p, ok := pkgapp.PrincipalFromContext(ctx); ok && p.ClientType == "" {
+			p.ClientType = clientType
+			ctx = pkgapp.WithPrincipal(ctx, p)
+		}
+	}
+
 	return ctx
 }
 
@@ -246,17 +279,7 @@ func configlessOAuthDefaults() config.OAuthConfig {
 }
 
 func (h *MCPHandler) HandleMessage(c *gin.Context) {
-	// Inject uid into the request context so the SSEContextFunc can propagate it
-	// to tool handlers during message processing.
-	// 将 uid 注入请求 context，使 SSEContextFunc 能在消息处理时将其传递给工具处理函数。
-	uid := pkgapp.GetUID(c)
-	ctx := context.WithValue(c.Request.Context(), "uid", uid)
-	if scope, ok := c.Get("scope"); ok {
-		ctx = context.WithValue(ctx, "scope", scope)
-	}
-	if vaults, ok := c.Get("vaults"); ok {
-		ctx = context.WithValue(ctx, "vaults", vaults)
-	}
+	ctx := injectMCPPrincipal(c)
 	h.sseServer.MessageHandler().ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
 
@@ -282,16 +305,7 @@ func (h *MCPHandler) HandleMessage(c *gin.Context) {
 // 缓冲响应，若 body 表明会话无效/已终止，则改为返回 JSON-RPC 错误，让符合规范的
 // MCP 客户端可以重新 initialize 并重试。GET/DELETE 请求保持原始 404 语义。
 func (h *MCPHandler) HandleStreamableHTTP(c *gin.Context) {
-	uid := pkgapp.GetUID(c)
-	// Pre-inject uid into the request context so that WithHTTPContextFunc can forward it.
-	// 将 uid 预注入请求 context，以便 WithHTTPContextFunc 能够透传。
-	ctx := context.WithValue(c.Request.Context(), "uid", uid)
-	if scope, ok := c.Get("scope"); ok {
-		ctx = context.WithValue(ctx, "scope", scope)
-	}
-	if vaults, ok := c.Get("vaults"); ok {
-		ctx = context.WithValue(ctx, "vaults", vaults)
-	}
+	ctx := injectMCPPrincipal(c)
 
 	if c.Request.Method == http.MethodPost && c.GetHeader(HeaderKeySessionID) == "" {
 		// No session header at all: let mcp-go handle it (initialize will generate one).

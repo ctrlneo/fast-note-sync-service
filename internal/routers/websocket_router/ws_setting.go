@@ -39,13 +39,13 @@ func (h *SettingWSHandler) SettingModify(c *pkgapp.WebsocketClient, msg *pkgapp.
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingModify", params.Path, params.Vault)
 
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
-	settingSvc := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	settingSvc := h.App.SettingService
 
 	checkParams := convert.StructAssign(params, &dto.SettingUpdateCheckRequest{}).(*dto.SettingUpdateCheckRequest)
 	updateMode, settingCheck, err := settingSvc.UpdateCheck(ctx, c.User.UID, checkParams)
@@ -108,13 +108,13 @@ func (h *SettingWSHandler) SettingModifyCheck(c *pkgapp.WebsocketClient, msg *pk
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingModifyCheck", params.Path, params.Vault)
 
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
-	settingSvc := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	settingSvc := h.App.SettingService
 
 	updateMode, settingCheck, err := settingSvc.UpdateCheck(ctx, c.User.UID, params)
 	if err != nil {
@@ -156,13 +156,13 @@ func (h *SettingWSHandler) SettingDelete(c *pkgapp.WebsocketClient, msg *pkgapp.
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingDelete", params.Path, params.Vault)
 
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
-	settingSvc := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	settingSvc := h.App.SettingService
 
 	setting, err := settingSvc.Delete(ctx, c.User.UID, params)
 	if err != nil {
@@ -276,13 +276,13 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 }
 
 func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.SettingSyncRequest) {
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingSync", "", params.Vault)
 
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
-	settingSvc := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion())
+	settingSvc := h.App.SettingService
 
 	// Record sync start time before querying to avoid missing writes that occur during query processing.
 	// 查询前记录同步开始时间，防止查询处理期间的写入被遗漏（经典增量同步快照时间戳方案）。
@@ -642,11 +642,11 @@ func (h *SettingWSHandler) SettingClear(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingClear", "", params.Vault)
 
-	err := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion()).ClearByVault(ctx, c.User.UID, params.Vault)
+	err := h.App.SettingService.ClearByVault(ctx, c.User.UID, params.Vault)
 	if err != nil {
 		h.respondError(c, code.ErrorSettingDeleteFailed, err, "websocket_router.setting.SettingClear.ClearByVault")
 		return
@@ -669,10 +669,10 @@ func (h *SettingWSHandler) SettingRePush(c *pkgapp.WebsocketClient, msg *pkgapp.
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingRePush", params.Path, params.Vault)
 
-	ctx := c.Context()
+	ctx := c.ContextWithClient()
 	h.App.VaultService.GetOrCreate(ctx, c.User.UID, params.Vault)
 
-	setting, err := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion()).Get(ctx, c.User.UID, params)
+	setting, err := h.App.SettingService.Get(ctx, c.User.UID, params)
 	if err != nil {
 		h.App.Logger().Debug("websocket_router.setting.SettingRePush.Get: record not found or error, proceeding to send delete",
 			zap.String(logger.FieldTraceID, c.TraceID),

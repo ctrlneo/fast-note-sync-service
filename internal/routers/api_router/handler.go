@@ -3,6 +3,7 @@
 package api_router
 
 import (
+	"context"
 	"net/url"
 
 	"github.com/gin-gonic/gin"
@@ -47,4 +48,22 @@ func (h *Handler) getClientInfo(c *gin.Context) (string, string, string) {
 	}
 
 	return clientType, clientName, clientVersion
+}
+
+// requestContext returns c.Request.Context() enriched with ClientInfo extracted from headers
+// (reusing the value injected by auth middleware when already present).
+func (h *Handler) requestContext(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if info, ok := pkgapp.ClientInfoFromContext(ctx); ok && !info.IsZero() {
+		return ctx
+	}
+	cType, cName, cVer := h.getClientInfo(c)
+	if cType == "" && cName == "" && cVer == "" {
+		return ctx
+	}
+	return pkgapp.WithClientInfo(ctx, pkgapp.ClientInfo{
+		Type:    cType,
+		Name:    cName,
+		Version: cVer,
+	})
 }

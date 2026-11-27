@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
+	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
 )
@@ -47,11 +47,10 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		// Filter vaults by token allowlist (if restricted).
 		// 按 token 白名单过滤笔记库列表（如有限制）。
-		allowedVaults, _ := ctx.Value("vaults").(string)
-		if allowedVaults != "" {
+		if p, ok := pkgapp.PrincipalFromContext(ctx); ok && p.HasVaultRestriction() {
 			filtered := vaults[:0]
 			for _, v := range vaults {
-				if util.VerifyVaultAccess(allowedVaults, v.Name) {
+				if p.CanAccessVault(v.Name) {
 					filtered = append(filtered, v)
 				}
 			}
@@ -145,8 +144,7 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 		} else {
 			// Disallow creating new vaults when the token has a vault restriction.
 			// 当 token 有库限制时，禁止创建新库（防止绕过限制）。
-			allowedVaults, _ := ctx.Value("vaults").(string)
-			if allowedVaults != "" {
+			if p, ok := pkgapp.PrincipalFromContext(ctx); ok && p.HasVaultRestriction() {
 				return mcp.NewToolResultError("vault access restricted: cannot create new vault with a restricted token"), nil
 			}
 			vault, err := vaultSvc.Create(ctx, uid, vaultName)

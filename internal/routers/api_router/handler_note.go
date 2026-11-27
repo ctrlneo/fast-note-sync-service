@@ -70,9 +70,9 @@ func (h *NoteHandler) Get(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 	note, err := noteSvc.Get(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "NoteHandler.Get", err)
@@ -148,9 +148,9 @@ func (h *NoteHandler) List(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 	pager := pkgapp.NewPager(c)
 
 	notes, count, err := noteSvc.List(ctx, uid, params, pager)
@@ -223,9 +223,9 @@ func (h *NoteHandler) CreateOrUpdate(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 
 	// Check update
 	// 检查更新
@@ -302,9 +302,9 @@ func (h *NoteHandler) Delete(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 
 	// Check if note exists
 	// 检查笔记是否存在
@@ -375,9 +375,9 @@ func (h *NoteHandler) Restore(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 
 	// Check if note exists in trash
 	// 检查笔记是否存在于回收站
@@ -455,9 +455,9 @@ func (h *NoteHandler) PatchFrontmatter(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 	note, err := noteSvc.PatchFrontmatter(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "NoteHandler.PatchFrontmatter", err)
@@ -514,9 +514,9 @@ func (h *NoteHandler) Append(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 	note, err := noteSvc.AppendContent(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "NoteHandler.Append", err)
@@ -573,9 +573,9 @@ func (h *NoteHandler) Prepend(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 	note, err := noteSvc.PrependContent(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "NoteHandler.Prepend", err)
@@ -632,9 +632,9 @@ func (h *NoteHandler) Replace(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 	result, err := noteSvc.ReplaceContent(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "NoteHandler.Replace", err)
@@ -696,9 +696,9 @@ func (h *NoteHandler) Rename(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	noteSvc := h.App.NoteService
 
 	oldNote, newNote, err := noteSvc.Rename(ctx, uid, params)
 	if err != nil {
@@ -768,7 +768,7 @@ func (h *NoteHandler) GetBacklinks(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
 	links, err := h.App.NoteLinkService.GetBacklinks(ctx, uid, params)
 	if err != nil {
@@ -824,7 +824,7 @@ func (h *NoteHandler) GetOutlinks(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
 	links, err := h.App.NoteLinkService.GetOutlinks(ctx, uid, params)
 	if err != nil {
@@ -873,8 +873,8 @@ func (h *NoteHandler) RecycleClear(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	noteSvc := h.App.GetNoteService(h.getClientInfo(c))
+	ctx := h.requestContext(c)
+	noteSvc := h.App.NoteService
 	if err := noteSvc.RecycleClear(ctx, uid, params); err != nil {
 		h.logError(ctx, "NoteHandler.RecycleClear", err)
 		apperrors.ErrorResponse(c, err)

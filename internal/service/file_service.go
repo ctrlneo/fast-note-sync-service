@@ -285,7 +285,8 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 				file.Mtime = params.Mtime
 				// Log mtime-only update // 记录仅 mtime 变更日志
 				if s.syncLogService != nil {
-					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionModify, "mtime", file.Path, file.PathHash, s.clientType, s.clientName, s.clientVer, file.Size)
+					cType, cName, cVer := s.clientInfo(ctx)
+					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionModify, "mtime", file.Path, file.PathHash, cType, cName, cVer, file.Size)
 				}
 				publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 				return &result{isNew: isNew, dto: s.domainToDTO(file)}, nil
@@ -322,7 +323,8 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 
 			// Log content modify // 记录内容变更日志
 			if s.syncLogService != nil {
-				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
+				cType, cName, cVer := s.clientInfo(ctx)
+				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, cType, cName, cVer, updated.Size)
 			}
 
 			_ = s.CountSizeSum(context.Background(), vaultID, uid)
@@ -354,7 +356,8 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 
 		// Log create // 记录新建日志
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVer, created.Size)
+			cType, cName, cVer := s.clientInfo(ctx)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionCreate, "", created.Path, created.PathHash, cType, cName, cVer, created.Size)
 		}
 
 		_ = s.CountSizeSum(context.Background(), vaultID, uid)
@@ -399,7 +402,8 @@ func (s *fileService) Delete(ctx context.Context, uid int64, params *dto.FileDel
 
 	// Log soft delete // 记录软删除日志
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionSoftDelete, "", file.Path, file.PathHash, s.clientType, s.clientName, s.clientVer, file.Size)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionSoftDelete, "", file.Path, file.PathHash, cType, cName, cVer, file.Size)
 	}
 
 	_ = s.CountSizeSum(context.Background(), vaultID, uid)
@@ -444,7 +448,8 @@ func (s *fileService) Restore(ctx context.Context, uid int64, params *dto.FileRe
 
 	// Log restore // 记录恢复日志
 	if s.syncLogService != nil {
-		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionRestore, "", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
+		cType, cName, cVer := s.clientInfo(ctx)
+		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionRestore, "", updated.Path, updated.PathHash, cType, cName, cVer, updated.Size)
 	}
 
 	_ = s.CountSizeSum(context.Background(), vaultID, uid)
@@ -885,7 +890,8 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 
 		// Log rename // 记录重命名日志
 		if s.syncLogService != nil {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionRename, "path", newFileCreated.Path, newFileCreated.PathHash, s.clientType, s.clientName, s.clientVer, newFileCreated.Size)
+			cType, cName, cVer := s.clientInfo(ctx)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionRename, "path", newFileCreated.Path, newFileCreated.PathHash, cType, cName, cVer, newFileCreated.Size)
 		}
 
 		// 修正目录FID
@@ -935,6 +941,10 @@ func (s *fileService) WithClient(clientType, name, version string) FileService {
 	}
 }
 
+func (s *fileService) clientInfo(ctx context.Context) (string, string, string) {
+	return app.ResolveClientInfo(ctx, s.clientType, s.clientName, s.clientVer)
+}
+
 // RecycleClear 清理回收站
 func (s *fileService) RecycleClear(ctx context.Context, uid int64, params *dto.FileRecycleClearRequest) error {
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
@@ -970,8 +980,9 @@ func (s *fileService) RecycleClear(ctx context.Context, uid int64, params *dto.F
 
 	// Log permanent delete for each item // 为每一项记录彻底删除日志
 	if s.syncLogService != nil {
+		cType, cName, cVer := s.clientInfo(ctx)
 		for _, f := range filesToDelete {
-			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVer, f.Size)
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionDelete, "", f.Path, f.PathHash, cType, cName, cVer, f.Size)
 		}
 	}
 

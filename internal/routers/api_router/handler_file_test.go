@@ -40,7 +40,6 @@ func newTestFileHandler(fileSvc *svcmocks.MockFileService) *FileHandler {
 	testApp := app.NewTestApp(&app.Services{
 		FileService: fileSvc,
 	})
-	fileSvc.On("WithClient", mock.Anything, mock.Anything, mock.Anything).Return(fileSvc)
 	wss := pkgapp.NewWebsocketServer(pkgapp.WSConfig{}, testApp)
 	return NewFileHandler(testApp, wss)
 }

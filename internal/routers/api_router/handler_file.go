@@ -67,10 +67,10 @@ func (h *FileHandler) List(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
 	pager := pkgapp.NewPager(c)
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	fileSvc := h.App.FileService
 	files, count, err := fileSvc.List(ctx, uid, params, pager)
 	if err != nil {
 		h.logError(ctx, "FileHandler.List", err)
@@ -116,9 +116,9 @@ func (h *FileHandler) GetInfo(c *gin.Context) {
 	}
 
 	// Get request context
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	fileSvc := h.App.FileService
 	savePath, contentType, mtime, etag, fileName, err := fileSvc.GetContentInfo(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "FileHandler.GetContent", err)
@@ -195,9 +195,9 @@ func (h *FileHandler) Delete(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	fileSvc := h.App.FileService
 	// Execute deletion
 	// 执行删除
 	file, err := fileSvc.Delete(ctx, uid, params)
@@ -259,9 +259,9 @@ func (h *FileHandler) Get(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	fileSvc := h.App.FileService
 	file, err := fileSvc.Get(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "FileHandler.Get", err)
@@ -316,9 +316,9 @@ func (h *FileHandler) Restore(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	fileSvc := h.App.FileService
 
 	// Execute restore
 	// 执行恢复
@@ -370,8 +370,8 @@ func (h *FileHandler) RecycleClear(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	ctx := h.requestContext(c)
+	fileSvc := h.App.FileService
 	if err := fileSvc.RecycleClear(ctx, uid, params); err != nil {
 		h.logError(ctx, "FileHandler.RecycleClear", err)
 		apperrors.ErrorResponse(c, err)
@@ -429,9 +429,9 @@ func (h *FileHandler) Rename(c *gin.Context) {
 
 	// Get request context
 	// 获取请求上下文
-	ctx := c.Request.Context()
+	ctx := h.requestContext(c)
 
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	fileSvc := h.App.FileService
 
 	oldFile, newFile, err := fileSvc.Rename(ctx, uid, params)
 	if err != nil {
@@ -551,8 +551,8 @@ func (h *FileHandler) Upload(c *gin.Context) {
 		Mtime:       mtime,
 	}
 
-	ctx := c.Request.Context()
-	fileSvc := h.App.GetFileService(h.getClientInfo(c))
+	ctx := h.requestContext(c)
+	fileSvc := h.App.FileService
 	_, fileDTO, err := fileSvc.UpdateOrCreate(ctx, uid, params, false)
 	if err != nil {
 		h.logError(ctx, "FileHandler.Upload.UpdateOrCreate", err)
