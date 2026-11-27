@@ -639,6 +639,18 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.logger.Info("All WebSocket connections closed")
 	}
 
+	// 0.05 Shutdown Event Dispatcher (drain in-flight async side effects before downstream services close)
+	// 0.05 关闭事件分发器（在下游服务和队列关闭前排空所有在途异步副作用）
+	if a.Dispatcher != nil {
+		a.logger.Info("Shutting down event dispatcher...")
+		if err := a.Dispatcher.Shutdown(ctx); err != nil {
+			a.logger.Warn("Event dispatcher shutdown error", zap.Error(err))
+			errs = append(errs, fmt.Errorf("event dispatcher shutdown: %w", err))
+		} else {
+			a.logger.Info("Event dispatcher shutdown completed")
+		}
+	}
+
 	// 0.1 Shutdown ShareService (sync final statistics)
 	// 0. 关闭 ShareService（同步最后的统计数据）
 	if a.ShareService != nil {

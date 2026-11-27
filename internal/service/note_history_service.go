@@ -11,6 +11,7 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
@@ -56,38 +57,36 @@ type NoteHistoryService interface {
 // noteHistoryService implementation of NoteHistoryService interface
 // noteHistoryService 实现 NoteHistoryService 接口
 type noteHistoryService struct {
-	historyRepo    domain.NoteHistoryRepository // History repository // 历史记录仓库
-	noteRepo       domain.NoteRepository        // Note repository // 笔记仓库
-	userRepo       domain.UserRepository        // User repository // 用户仓库
-	vaultService   VaultService                 // Vault service // 仓库服务
-	folderService  FolderService                // Folder service // 文件夹服务
-	noteService    NoteService                  // Note service // 笔记服务
-	backupService  BackupService                // Backup service // 备份服务
-	gitSyncService GitSyncService               // Git sync service // Git 同步服务
-	sf             *singleflight.Group          // Singleflight group // 并发请求合并组
-	logger         *zap.Logger                  // Logger // 日志对象
-	config         *AppServiceConfig            // Service configuration // 服务配置
+	historyRepo   domain.NoteHistoryRepository // History repository // 历史记录仓库
+	noteRepo      domain.NoteRepository        // Note repository // 笔记仓库
+	userRepo      domain.UserRepository        // User repository // 用户仓库
+	vaultService  VaultService                 // Vault service // 仓库服务
+	folderService FolderService                // Folder service // 文件夹服务
+	noteService   NoteService                  // Note service // 笔记服务
+	dispatcher    *events.Dispatcher           // Event & async dispatcher // 事件与异步任务分发器
+	sf            *singleflight.Group          // Singleflight group // 并发请求合并组
+	logger        *zap.Logger                  // Logger // 日志对象
+	config        *AppServiceConfig            // Service configuration // 服务配置
 }
 
 // NewNoteHistoryService creates NoteHistoryService instance
 // NewNoteHistoryService 创建 NoteHistoryService 实例
-func NewNoteHistoryService(historyRepo domain.NoteHistoryRepository, noteRepo domain.NoteRepository, userRepo domain.UserRepository, vaultSvc VaultService, folderSvc FolderService, noteSvc NoteService, backupSvc BackupService, gitSyncSvc GitSyncService, logger *zap.Logger, config *AppServiceConfig) NoteHistoryService {
+func NewNoteHistoryService(historyRepo domain.NoteHistoryRepository, noteRepo domain.NoteRepository, userRepo domain.UserRepository, vaultSvc VaultService, folderSvc FolderService, noteSvc NoteService, dispatcher *events.Dispatcher, logger *zap.Logger, config *AppServiceConfig) NoteHistoryService {
 	if config == nil {
 		defaultHistoryKeepVersions := 100
 		config = &AppServiceConfig{HistoryKeepVersions: &defaultHistoryKeepVersions}
 	}
 	return &noteHistoryService{
-		historyRepo:    historyRepo,
-		noteRepo:       noteRepo,
-		userRepo:       userRepo,
-		vaultService:   vaultSvc,
-		folderService:  folderSvc,
-		noteService:    noteSvc,
-		backupService:  backupSvc,
-		gitSyncService: gitSyncSvc,
-		sf:             &singleflight.Group{},
-		logger:         logger,
-		config:         config,
+		historyRepo:   historyRepo,
+		noteRepo:      noteRepo,
+		userRepo:      userRepo,
+		vaultService:  vaultSvc,
+		folderService: folderSvc,
+		noteService:   noteSvc,
+		dispatcher:    dispatcher,
+		sf:            &singleflight.Group{},
+		logger:        logger,
+		config:        config,
 	}
 }
 
@@ -389,20 +388,21 @@ func (s *noteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, 
 	}
 
 	vaultID := history.VaultID
-	go s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{updated.ID}, nil)
-	go s.noteService.CountSizeSum(context.Background(), vaultID, uid)
-	go s.noteService.UpdateNoteLinks(context.Background(), updated.ID, updated.Content, vaultID, uid)
+	dispatchAsync(s.dispatcher, "note_history.sync_resource_fid", func(bgCtx context.Context) {
+		_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{updated.ID}, nil)
+	})
+	_ = s.noteService.CountSizeSum(context.Background(), vaultID, uid)
+	dispatchAsync(s.dispatcher, "note_history.update_note_links", func(bgCtx context.Context) {
+		s.noteService.UpdateNoteLinks(bgCtx, updated.ID, updated.Content, vaultID, uid)
+	})
 
 	NoteHistoryDelayPush(updated.ID, uid)
-
-	// Notify backup and git sync services
-	// 通知备份和 Git 同步服务
-	if s.backupService != nil {
-		go s.backupService.NotifyUpdated(uid)
-	}
-	if s.gitSyncService != nil {
-		go s.gitSyncService.NotifyUpdated(uid, vaultID)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{
+		UID:            uid,
+		VaultID:        vaultID,
+		Kind:           events.ChangeNote,
+		TriggerGitSync: true,
+	})
 	if err := s.ProcessDelay(ctx, updated.ID, uid); err != nil {
 		s.logger.Warn("RestoreFromHistory: failed to create history",
 			zap.Int64("noteID", updated.ID),

@@ -13,6 +13,7 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/keyedmutex"
@@ -163,14 +164,13 @@ type noteService struct {
 	clientName     string                     // Client name // 客户端名称
 	clientVer      string                     // Client version // 客户端版本
 	config         *ServiceConfig             // Service configuration // 服务配置
-	backupService  BackupService              // Backup service // 备份服务
-	gitSyncService GitSyncService             // Git sync service // Git 同步服务
-	countTimers    *sync.Map                  // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
+	dispatcher     *events.Dispatcher         // Event & async dispatcher // 事件与异步任务分发器
+	countTimers    *sync.Map                  // Timers for CountSizeSum debounce (nil-dispatcher fallback) // CountSizeSum 防抖计时器
 }
 
 // NewNoteService creates NoteService instance
 // NewNoteService 创建 NoteService 实例
-func NewNoteService(userRepo domain.UserRepository, noteRepo domain.NoteRepository, noteLinkRepo domain.NoteLinkRepository, fileRepo domain.FileRepository, shareRepo domain.UserShareRepository, historyRepo domain.NoteHistoryRepository, vaultSvc VaultService, folderSvc FolderService, backupSvc BackupService, gitSyncSvc GitSyncService, syncLogSvc SyncLogService, config *ServiceConfig) NoteService {
+func NewNoteService(userRepo domain.UserRepository, noteRepo domain.NoteRepository, noteLinkRepo domain.NoteLinkRepository, fileRepo domain.FileRepository, shareRepo domain.UserShareRepository, historyRepo domain.NoteHistoryRepository, vaultSvc VaultService, folderSvc FolderService, syncLogSvc SyncLogService, dispatcher *events.Dispatcher, config *ServiceConfig) NoteService {
 	return &noteService{
 		userRepo:       userRepo,
 		noteRepo:       noteRepo,
@@ -180,9 +180,8 @@ func NewNoteService(userRepo domain.UserRepository, noteRepo domain.NoteReposito
 		historyRepo:    historyRepo,
 		vaultService:   vaultSvc,
 		folderService:  folderSvc,
-		backupService:  backupSvc,
-		gitSyncService: gitSyncSvc,
 		syncLogService: syncLogSvc,
+		dispatcher:     dispatcher,
 		sf:             &singleflight.Group{},
 		kmu:            keyedmutex.New(),
 		config:         config,
@@ -194,6 +193,7 @@ func NewNoteService(userRepo domain.UserRepository, noteRepo domain.NoteReposito
 // WithClient 设置客户端信息，返回新 NoteService 实例
 func (s *noteService) WithClient(clientType, name, version string) NoteService {
 	return &noteService{
+		userRepo:       s.userRepo,
 		noteRepo:       s.noteRepo,
 		noteLinkRepo:   s.noteLinkRepo,
 		fileRepo:       s.fileRepo,
@@ -202,14 +202,13 @@ func (s *noteService) WithClient(clientType, name, version string) NoteService {
 		vaultService:   s.vaultService,
 		folderService:  s.folderService,
 		syncLogService: s.syncLogService,
+		dispatcher:     s.dispatcher,
 		sf:             s.sf,
 		kmu:            s.kmu,
 		clientType:     clientType,
 		clientName:     name,
 		clientVer:      version,
 		config:         s.config,
-		backupService:  s.backupService,
-		gitSyncService: s.gitSyncService,
 		countTimers:    s.countTimers, // Share the same timer map // 共享同一个计时器 map
 	}
 }
@@ -463,17 +462,15 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
 			}
 
-			go s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{updated.ID}, nil)
-			go s.CountSizeSum(context.Background(), vaultID, uid)
-			go s.UpdateNoteLinks(context.Background(), updated.ID, params.Content, vaultID, uid)
+			dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
+				_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{updated.ID}, nil)
+			})
+			_ = s.CountSizeSum(context.Background(), vaultID, uid)
+			dispatchAsync(s.dispatcher, "note.update_links", func(bgCtx context.Context) {
+				s.UpdateNoteLinks(bgCtx, updated.ID, params.Content, vaultID, uid)
+			})
 			NoteHistoryDelayPush(updated.ID, uid)
-
-			if s.backupService != nil {
-				go s.backupService.NotifyUpdated(uid)
-			}
-			if s.gitSyncService != nil {
-				go s.gitSyncService.NotifyUpdated(uid, vaultID)
-			}
+			publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeNote, TriggerGitSync: true})
 
 			return &result{isNew: isNew, dto: s.domainToDTO(updated)}, nil
 		}
@@ -505,17 +502,15 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVer, created.Size)
 		}
 
-		go s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{created.ID}, nil)
-		go s.CountSizeSum(context.Background(), vaultID, uid)
-		go s.UpdateNoteLinks(context.Background(), created.ID, params.Content, vaultID, uid)
+		dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
+			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{created.ID}, nil)
+		})
+		_ = s.CountSizeSum(context.Background(), vaultID, uid)
+		dispatchAsync(s.dispatcher, "note.update_links", func(bgCtx context.Context) {
+			s.UpdateNoteLinks(bgCtx, created.ID, params.Content, vaultID, uid)
+		})
 		NoteHistoryDelayPush(created.ID, uid)
-		if s.backupService != nil {
-			go s.backupService.NotifyUpdated(uid)
-		}
-
-		if s.gitSyncService != nil {
-			go s.gitSyncService.NotifyUpdated(uid, vaultID)
-		}
+		publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeNote, TriggerGitSync: true})
 
 		return &result{isNew: isNew, dto: s.domainToDTO(created)}, nil
 	}
@@ -578,12 +573,7 @@ func (s *noteService) Delete(ctx context.Context, uid int64, params *dto.NoteDel
 	// note already reflects the post-write state (UpdateDelete writes the persisted
 	// UpdatedTimestamp back onto it), no re-query needed
 	NoteHistoryDelayPush(note.ID, uid)
-	if s.backupService != nil {
-		go s.backupService.NotifyUpdated(uid)
-	}
-	if s.gitSyncService != nil {
-		go s.gitSyncService.NotifyUpdated(uid, vaultID)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeNote, TriggerGitSync: true})
 
 	return s.domainToDTO(note), nil
 }
@@ -636,17 +626,16 @@ func (s *noteService) Restore(ctx context.Context, uid int64, params *dto.NoteRe
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
-	go s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{updated.ID}, nil)
-	go s.CountSizeSum(context.Background(), vaultID, uid)
-	go s.UpdateNoteLinks(context.Background(), updated.ID, updated.Content, vaultID, uid)
+	dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
+		_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{updated.ID}, nil)
+	})
+	_ = s.CountSizeSum(context.Background(), vaultID, uid)
+	dispatchAsync(s.dispatcher, "note.update_links", func(bgCtx context.Context) {
+		s.UpdateNoteLinks(bgCtx, updated.ID, updated.Content, vaultID, uid)
+	})
 
 	NoteHistoryDelayPush(updated.ID, uid)
-	if s.backupService != nil {
-		go s.backupService.NotifyUpdated(uid)
-	}
-	if s.gitSyncService != nil {
-		go s.gitSyncService.NotifyUpdated(uid, vaultID)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeNote, TriggerGitSync: true})
 
 	return s.domainToDTO(updated), nil
 }
@@ -770,7 +759,9 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeNote, domain.SyncLogActionRename, "path", newNoteCreated.Path, newNoteCreated.PathHash, s.clientType, s.clientName, s.clientVer, newNoteCreated.Size)
 		}
 
-		go s.folderService.SyncResourceFID(context.Background(), uid, vaultID, []int64{newNoteCreated.ID}, nil)
+		dispatchAsync(s.dispatcher, "note.sync_resource_fid", func(bgCtx context.Context) {
+			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, []int64{newNoteCreated.ID}, nil)
+		})
 		if err := s.folderService.CleanupEmptyAncestors(ctx, uid, vaultID, oldPath); err != nil {
 			zap.L().Warn("noteService.Rename: cleanup empty ancestor folders failed",
 				zap.Int64("uid", uid),
@@ -780,13 +771,10 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 			)
 		}
 		res := &result{oldNote: s.domainToDTO(oldNote), newNote: s.domainToDTO(newNoteCreated)}
-		go s.Migrate(context.Background(), n.ID, newNoteCreated.ID, uid)
-		if s.backupService != nil {
-			go s.backupService.NotifyUpdated(uid)
-		}
-		if s.gitSyncService != nil {
-			go s.gitSyncService.NotifyUpdated(uid, vaultID)
-		}
+		dispatchAsync(s.dispatcher, "note.migrate", func(bgCtx context.Context) {
+			_ = s.Migrate(bgCtx, n.ID, newNoteCreated.ID, uid)
+		})
+		publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeNote, TriggerGitSync: true})
 
 		return res, nil
 	})
@@ -910,29 +898,31 @@ func (s *noteService) ExistsBatch(ctx context.Context, uid int64, vault string, 
 // CountSizeSum 统计 vault 中笔记总数与总大小
 func (s *noteService) CountSizeSum(ctx context.Context, vaultID int64, uid int64) error {
 	key := fmt.Sprintf("%d_%d", uid, vaultID)
+	run := func(bgCtx context.Context) {
+		s.sf.Do(key, func() (any, error) {
+			result, err := s.noteRepo.CountSizeSum(bgCtx, vaultID, uid)
+			if err != nil {
+				return nil, code.ErrorDBQuery.WithDetails(err.Error())
+			}
+			return nil, s.vaultService.UpdateNoteStats(bgCtx, result.Size, result.Count, vaultID, uid)
+		})
+	}
 
-	// Debounce: 10 seconds delay. If a new request comes within 10s, reset the timer.
-	// 防抖：10秒延迟。如果10秒内 house 有新请求，重置计时器。
+	if s.dispatcher != nil {
+		s.dispatcher.Debounce("note_count_"+key, 10*time.Second, "note.count_size_sum", run)
+		return nil
+	}
+
+	// Fallback debounce for isolated tests where dispatcher is nil.
 	if timerOld, ok := s.countTimers.Load(key); ok {
 		if t, ok := timerOld.(*time.Timer); ok {
 			t.Stop()
 		}
 	}
-
 	timer := time.AfterFunc(10*time.Second, func() {
 		defer s.countTimers.Delete(key)
-
-		// Use singleflight to ensure only one actual DB query runs for same key even if debounce period ends simultaneously
-		// 使用 singleflight 确保即使防抖期同时结束，同一 key 也只有一个真实的 DB 查询
-		s.sf.Do(key, func() (any, error) {
-			result, err := s.noteRepo.CountSizeSum(context.Background(), vaultID, uid)
-			if err != nil {
-				return nil, code.ErrorDBQuery.WithDetails(err.Error())
-			}
-			return nil, s.vaultService.UpdateNoteStats(context.Background(), result.Size, result.Count, vaultID, uid)
-		})
+		run(context.Background())
 	})
-
 	s.countTimers.Store(key, timer)
 	return nil
 }
@@ -1044,7 +1034,7 @@ func (s *noteService) Migrate(ctx context.Context, oldNoteID, newNoteID int64, u
 		}
 	}
 
-	go s.CountSizeSum(context.Background(), oldNote.VaultID, uid)
+	_ = s.CountSizeSum(context.Background(), oldNote.VaultID, uid)
 	return nil
 }
 
@@ -1382,7 +1372,7 @@ func (s *noteService) RecycleClear(ctx context.Context, uid int64, params *dto.N
 		}
 	}
 
-	go s.CountSizeSum(context.Background(), vaultID, uid)
+	_ = s.CountSizeSum(context.Background(), vaultID, uid)
 	return nil
 }
 

@@ -10,11 +10,11 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
-	"github.com/haierkeys/fast-note-sync-service/pkg/workerpool"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 )
@@ -44,25 +44,21 @@ type folderService struct {
 	fileRepo       domain.FileRepository
 	vaultService   VaultService
 	sf             *singleflight.Group // Singleflight group for concurrency control // 用于并发控制的 Singleflight 组
-	backupService  BackupService
-	gitSyncService GitSyncService
-	pool           *workerpool.Pool
+	dispatcher     *events.Dispatcher
 	syncLogService SyncLogService
 	clientType     string
 	clientName     string
 	clientVersion  string
 }
 
-func NewFolderService(folderRepo domain.FolderRepository, noteRepo domain.NoteRepository, fileRepo domain.FileRepository, vaultSvc VaultService, backupSvc BackupService, gitSyncSvc GitSyncService, syncLogSvc SyncLogService, pool *workerpool.Pool) FolderService {
+func NewFolderService(folderRepo domain.FolderRepository, noteRepo domain.NoteRepository, fileRepo domain.FileRepository, vaultSvc VaultService, syncLogSvc SyncLogService, dispatcher *events.Dispatcher) FolderService {
 	return &folderService{
 		folderRepo:     folderRepo,
 		noteRepo:       noteRepo,
 		fileRepo:       fileRepo,
 		vaultService:   vaultSvc,
-		backupService:  backupSvc,
-		gitSyncService: gitSyncSvc,
 		syncLogService: syncLogSvc,
-		pool:           pool,
+		dispatcher:     dispatcher,
 		sf:             &singleflight.Group{},
 	}
 }
@@ -156,9 +152,7 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
-	if s.backupService != nil {
-		s.backupService.NotifyUpdated(uid)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFolder, TriggerGitSync: false})
 
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
@@ -199,9 +193,7 @@ func (s *folderService) Delete(ctx context.Context, uid int64, params *dto.Folde
 		return nil, code.ErrorFolderDeleteFailed.WithDetails(err.Error())
 	}
 
-	if s.backupService != nil {
-		s.backupService.NotifyUpdated(uid)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFolder, TriggerGitSync: false})
 
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
@@ -293,12 +285,12 @@ func (s *folderService) DeleteTree(ctx context.Context, uid int64, params *dto.F
 		}
 	}
 
-	if s.backupService != nil {
-		s.backupService.NotifyUpdated(uid)
-	}
-	if s.gitSyncService != nil && (len(notes) > 0 || len(files) > 0) {
-		s.gitSyncService.NotifyUpdated(uid, vaultID)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{
+		UID:            uid,
+		VaultID:        vaultID,
+		Kind:           events.ChangeFolder,
+		TriggerGitSync: len(notes) > 0 || len(files) > 0,
+	})
 	return s.domainToDTO(root), nil
 }
 
@@ -407,9 +399,7 @@ func (s *folderService) Rename(ctx context.Context, uid int64, params *dto.Folde
 		return nil, nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
-	if s.backupService != nil {
-		s.backupService.NotifyUpdated(uid)
-	}
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFolder, TriggerGitSync: false})
 
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionRename, "path", newFolderCreated.Path, newFolderCreated.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
@@ -738,25 +728,9 @@ func parentPath(path string) string {
 // SyncResourceFID syncs FID of resources (called after folder rename/move)
 // SyncResourceFID 同步资源的 FID（在文件夹重命名/移动后调用）
 func (s *folderService) SyncResourceFID(ctx context.Context, uid int64, vaultID int64, noteIDs []int64, fileIDs []int64) error {
-	// Use pool for async execution to avoid CPU spike // 使用协程池异步执行，避免 CPU 飙升
-	if s.pool != nil {
-		// Create a background context to avoid being cancelled by request context
-		// 使用背景 context 避免被请求 context 取消
-		bgCtx := context.Background()
-		err := s.pool.SubmitAsync(bgCtx, func(c context.Context) error {
-			return s.doSyncResourceFID(c, uid, vaultID, noteIDs, fileIDs)
-		})
-		if err != nil {
-			// Fallback to direct goroutine if pool is full/closed (better than losing consistency)
-			// 如果池满或关闭，则回退到直接协程执行（保底一致性）
-			go s.doSyncResourceFID(context.Background(), uid, vaultID, noteIDs, fileIDs)
-		}
-		return nil
-	}
-
-	// Legacy behavior for safety if pool is not initialized
-	// 如果池未初始化，则保留原逻辑
-	go s.doSyncResourceFID(context.Background(), uid, vaultID, noteIDs, fileIDs)
+	dispatchAsync(s.dispatcher, "folder.sync_resource_fid", func(bgCtx context.Context) {
+		_ = s.doSyncResourceFID(bgCtx, uid, vaultID, noteIDs, fileIDs)
+	})
 	return nil
 }
 

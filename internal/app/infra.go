@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/dao"
+	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/fileurl"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
@@ -22,6 +23,7 @@ type Infra struct {
 	Dao            *dao.Dao
 	workerPool     *workerpool.Pool
 	writeQueueMgr  *writequeue.Manager
+	Dispatcher     *events.Dispatcher
 	TokenManager   pkgapp.TokenManager
 	sourceSelector *fileurl.SourceSelector
 }
@@ -41,6 +43,9 @@ func initInfra(cfg *AppConfig, logger *zap.Logger, db *gorm.DB) (*Infra, error) 
 	// Worker Pool
 	wpConfig := cfg.GetWorkerPoolConfig()
 	infra.workerPool = workerpool.New(&wpConfig, logger)
+
+	// Event Bus & Managed Async Dispatcher
+	infra.Dispatcher = events.NewDispatcher(infra.workerPool, logger)
 
 	// Write Queue Manager
 	wqConfig := cfg.GetWriteQueueConfig()

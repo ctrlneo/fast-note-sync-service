@@ -16,11 +16,11 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/keyedmutex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
-	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
@@ -125,23 +125,21 @@ type fileService struct {
 	clientName     string                 // Client name // 客户端名称
 	clientVer      string                 // Client version // 客户端版本
 	config         *ServiceConfig         // Service configuration // 服务配置
-	backupService  BackupService          // Backup service // 备份服务
-	gitSyncService GitSyncService         // Git sync service // Git 同步服务
-	countTimers    *sync.Map              // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
+	dispatcher     *events.Dispatcher     // Event & async dispatcher // 事件与异步任务分发器
+	countTimers    *sync.Map              // Timers for CountSizeSum debounce (nil-dispatcher fallback) // CountSizeSum 防抖计时器
 }
 
 // NewFileService creates FileService instance
 // NewFileService 创建 FileService 实例
-func NewFileService(userRepo domain.UserRepository, fileRepo domain.FileRepository, noteRepo domain.NoteRepository, vaultSvc VaultService, folderSvc FolderService, backupSvc BackupService, gitSyncSvc GitSyncService, syncLogSvc SyncLogService, config *ServiceConfig) FileService {
+func NewFileService(userRepo domain.UserRepository, fileRepo domain.FileRepository, noteRepo domain.NoteRepository, vaultSvc VaultService, folderSvc FolderService, syncLogSvc SyncLogService, dispatcher *events.Dispatcher, config *ServiceConfig) FileService {
 	return &fileService{
 		userRepo:       userRepo,
 		fileRepo:       fileRepo,
 		noteRepo:       noteRepo,
 		vaultService:   vaultSvc,
 		folderService:  folderSvc,
-		backupService:  backupSvc,
-		gitSyncService: gitSyncSvc,
 		syncLogService: syncLogSvc,
+		dispatcher:     dispatcher,
 		sf:             &singleflight.Group{},
 		kmu:            keyedmutex.New(),
 		config:         config,
@@ -289,12 +287,7 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 				if s.syncLogService != nil {
 					s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionModify, "mtime", file.Path, file.PathHash, s.clientType, s.clientName, s.clientVer, file.Size)
 				}
-				if s.backupService != nil {
-					safego.Go(zap.L(), func() { s.backupService.NotifyUpdated(uid) })
-				}
-				if s.gitSyncService != nil {
-					go s.gitSyncService.NotifyUpdated(uid, vaultID)
-				}
+				publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 				return &result{isNew: isNew, dto: s.domainToDTO(file)}, nil
 			}
 
@@ -332,16 +325,11 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
 			}
 
-			go s.CountSizeSum(context.Background(), vaultID, uid)
-			safego.Go(zap.L(), func() {
-				s.folderService.SyncResourceFID(context.Background(), uid, vaultID, nil, []int64{updated.ID})
+			_ = s.CountSizeSum(context.Background(), vaultID, uid)
+			dispatchAsync(s.dispatcher, "file.sync_resource_fid", func(bgCtx context.Context) {
+				_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, nil, []int64{updated.ID})
 			})
-			if s.backupService != nil {
-				safego.Go(zap.L(), func() { s.backupService.NotifyUpdated(uid) })
-			}
-			if s.gitSyncService != nil {
-				go s.gitSyncService.NotifyUpdated(uid, vaultID)
-			}
+			publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 			return &result{isNew: isNew, dto: s.domainToDTO(updated)}, nil
 		}
 
@@ -369,16 +357,11 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVer, created.Size)
 		}
 
-		go s.CountSizeSum(context.Background(), vaultID, uid)
-		safego.Go(zap.L(), func() {
-			s.folderService.SyncResourceFID(context.Background(), uid, vaultID, nil, []int64{created.ID})
+		_ = s.CountSizeSum(context.Background(), vaultID, uid)
+		dispatchAsync(s.dispatcher, "file.sync_resource_fid", func(bgCtx context.Context) {
+			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, nil, []int64{created.ID})
 		})
-		if s.backupService != nil {
-			safego.Go(zap.L(), func() { s.backupService.NotifyUpdated(uid) })
-		}
-		if s.gitSyncService != nil {
-			go s.gitSyncService.NotifyUpdated(uid, vaultID)
-		}
+		publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 		return &result{isNew: isNew, dto: s.domainToDTO(created)}, nil
 	}
 
@@ -419,13 +402,8 @@ func (s *fileService) Delete(ctx context.Context, uid int64, params *dto.FileDel
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionSoftDelete, "", file.Path, file.PathHash, s.clientType, s.clientName, s.clientVer, file.Size)
 	}
 
-	go s.CountSizeSum(context.Background(), vaultID, uid)
-	if s.backupService != nil {
-		safego.Go(zap.L(), func() { s.backupService.NotifyUpdated(uid) })
-	}
-	if s.gitSyncService != nil {
-		go s.gitSyncService.NotifyUpdated(uid, vaultID)
-	}
+	_ = s.CountSizeSum(context.Background(), vaultID, uid)
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 	return s.domainToDTO(updated), nil
 }
 
@@ -469,13 +447,8 @@ func (s *fileService) Restore(ctx context.Context, uid int64, params *dto.FileRe
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFile, domain.SyncLogActionRestore, "", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
 	}
 
-	go s.CountSizeSum(context.Background(), vaultID, uid)
-	if s.backupService != nil {
-		safego.Go(zap.L(), func() { s.backupService.NotifyUpdated(uid) })
-	}
-	if s.gitSyncService != nil {
-		go s.gitSyncService.NotifyUpdated(uid, vaultID)
-	}
+	_ = s.CountSizeSum(context.Background(), vaultID, uid)
+	publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 	return s.domainToDTO(updated), nil
 }
 
@@ -541,31 +514,33 @@ func (s *fileService) ListByLastTime(ctx context.Context, uid int64, params *dto
 // CountSizeSum 统计 vault 中文件总数与总大小
 func (s *fileService) CountSizeSum(ctx context.Context, vaultID int64, uid int64) error {
 	key := fmt.Sprintf("%d_%d", uid, vaultID)
-
-	// Debounce: 10 seconds delay. If a new request comes within 10s, reset the timer.
-	// 防抖：10秒延迟。如果10秒内有新请求，重置计时器。
-	if timerOld, ok := s.countTimers.Load(key); ok {
-		if t, ok := timerOld.(*time.Timer); ok {
-			t.Stop()
-		}
-	}
-
-	timer := time.AfterFunc(10*time.Second, func() {
-		defer s.countTimers.Delete(key)
-
-		// Use singleflight to ensure only one actual DB query runs for same key even if debounce period ends simultaneously
-		// 使用 singleflight 确保即使防抖期同时结束，同一 key 也只有一个真实的 DB 查询
+	run := func(bgCtx context.Context) {
 		s.sf.Do(key, func() (any, error) {
-			result, err := s.fileRepo.CountSizeSum(context.Background(), vaultID, uid)
+			result, err := s.fileRepo.CountSizeSum(bgCtx, vaultID, uid)
 			if err != nil {
 				return nil, code.ErrorDBQuery.WithDetails(err.Error())
 			}
 			// Update vault stats, and removed the nested SyncResourceFID call
 			// 更新仓库统计，并移除了嵌套的 SyncResourceFID 调用
-			return nil, s.vaultService.UpdateFileStats(context.Background(), result.Size, result.Count, vaultID, uid)
+			return nil, s.vaultService.UpdateFileStats(bgCtx, result.Size, result.Count, vaultID, uid)
 		})
-	})
+	}
 
+	if s.dispatcher != nil {
+		s.dispatcher.Debounce("file_count_"+key, 10*time.Second, "file.count_size_sum", run)
+		return nil
+	}
+
+	// Fallback debounce for isolated tests where dispatcher is nil.
+	if timerOld, ok := s.countTimers.Load(key); ok {
+		if t, ok := timerOld.(*time.Timer); ok {
+			t.Stop()
+		}
+	}
+	timer := time.AfterFunc(10*time.Second, func() {
+		defer s.countTimers.Delete(key)
+		run(context.Background())
+	})
 	s.countTimers.Store(key, timer)
 	return nil
 }
@@ -914,8 +889,8 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 		}
 
 		// 修正目录FID
-		safego.Go(zap.L(), func() {
-			s.folderService.SyncResourceFID(context.Background(), uid, vaultID, nil, []int64{newFileCreated.ID})
+		dispatchAsync(s.dispatcher, "file.sync_resource_fid", func(bgCtx context.Context) {
+			_ = s.folderService.SyncResourceFID(bgCtx, uid, vaultID, nil, []int64{newFileCreated.ID})
 		})
 		if err := s.folderService.CleanupEmptyAncestors(ctx, uid, vaultID, oldPath); err != nil {
 			zap.L().Warn("fileService.Rename: cleanup empty ancestor folders failed",
@@ -926,12 +901,7 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 			)
 		}
 
-		if s.backupService != nil {
-			safego.Go(zap.L(), func() { s.backupService.NotifyUpdated(uid) })
-		}
-		if s.gitSyncService != nil {
-			go s.gitSyncService.NotifyUpdated(uid, vaultID)
-		}
+		publishVaultChanged(s.dispatcher, events.VaultChangedEvent{UID: uid, VaultID: vaultID, Kind: events.ChangeFile, TriggerGitSync: true})
 
 		return &result{oldFile: s.domainToDTO(oldFile), newFile: s.domainToDTO(newFileCreated)}, nil
 	})
@@ -948,19 +918,19 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 // WithClient 设置客户端信息，返回新 FileService 实例
 func (s *fileService) WithClient(clientType, name, version string) FileService {
 	return &fileService{
+		userRepo:       s.userRepo,
 		fileRepo:       s.fileRepo,
 		noteRepo:       s.noteRepo,
 		vaultService:   s.vaultService,
 		folderService:  s.folderService,
 		syncLogService: s.syncLogService,
+		dispatcher:     s.dispatcher,
 		sf:             s.sf,
 		kmu:            s.kmu,
 		clientType:     clientType,
 		clientName:     name,
 		clientVer:      version,
 		config:         s.config,
-		backupService:  s.backupService,
-		gitSyncService: s.gitSyncService,
 		countTimers:    s.countTimers, // Share the same timer map // 共享同一个计时器 map
 	}
 }
@@ -1005,7 +975,7 @@ func (s *fileService) RecycleClear(ctx context.Context, uid int64, params *dto.F
 		}
 	}
 
-	go s.CountSizeSum(context.Background(), vaultID, uid)
+	_ = s.CountSizeSum(context.Background(), vaultID, uid)
 	return nil
 }
 

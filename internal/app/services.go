@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+
+	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	"go.uber.org/zap"
 )
@@ -75,14 +78,29 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	// SyncLogService 必须最先初始化，因为其他服务依赖它
 	s.SyncLogService = service.NewSyncLogService(repos.SyncLogRepo, logger)
 
-	s.FolderService = service.NewFolderService(repos.FolderRepo, repos.NoteRepo, repos.FileRepo, s.VaultService, s.BackupService, s.GitSyncService, s.SyncLogService, infra.workerPool)
-	s.NoteService = service.NewNoteService(repos.UserRepo, repos.NoteRepo, repos.NoteLinkRepo, repos.FileRepo, repos.ShareRepo, repos.NoteHistoryRepo, s.VaultService, s.FolderService, s.BackupService, s.GitSyncService, s.SyncLogService, svcConfig)
+	// Register vault mutation event subscribers (decouples core sync services from backup/git)
+	// 注册仓库变更事件订阅者（解耦核心同步服务与备份/Git 同步副作用）
+	if infra.Dispatcher != nil {
+		infra.Dispatcher.SubscribeVaultChanged(func(_ context.Context, ev events.VaultChangedEvent) {
+			if s.BackupService != nil {
+				s.BackupService.NotifyUpdated(ev.UID)
+			}
+		})
+		infra.Dispatcher.SubscribeVaultChanged(func(_ context.Context, ev events.VaultChangedEvent) {
+			if ev.TriggerGitSync && s.GitSyncService != nil {
+				s.GitSyncService.NotifyUpdated(ev.UID, ev.VaultID)
+			}
+		})
+	}
+
+	s.FolderService = service.NewFolderService(repos.FolderRepo, repos.NoteRepo, repos.FileRepo, s.VaultService, s.SyncLogService, infra.Dispatcher)
+	s.NoteService = service.NewNoteService(repos.UserRepo, repos.NoteRepo, repos.NoteLinkRepo, repos.FileRepo, repos.ShareRepo, repos.NoteHistoryRepo, s.VaultService, s.FolderService, s.SyncLogService, infra.Dispatcher, svcConfig)
 	s.TokenService = service.NewTokenService(repos.AuthTokenRepo, repos.AuthTokenLogRepo, infra.TokenManager, logger, svcConfig.Token)
 	s.UserService = service.NewUserService(repos.UserRepo, infra.TokenManager, s.TokenService, logger, svcConfig)
 	s.OIDCService = service.NewOIDCService(repos.UserRepo, repos.OIDCIdentityRepo, s.TokenService)
-	s.FileService = service.NewFileService(repos.UserRepo, repos.FileRepo, repos.NoteRepo, s.VaultService, s.FolderService, s.BackupService, s.GitSyncService, s.SyncLogService, svcConfig)
+	s.FileService = service.NewFileService(repos.UserRepo, repos.FileRepo, repos.NoteRepo, s.VaultService, s.FolderService, s.SyncLogService, infra.Dispatcher, svcConfig)
 	s.SettingService = service.NewSettingService(repos.SettingRepo, s.VaultService, s.SyncLogService, svcConfig)
-	s.NoteHistoryService = service.NewNoteHistoryService(repos.NoteHistoryRepo, repos.NoteRepo, repos.UserRepo, s.VaultService, s.FolderService, s.NoteService, s.BackupService, s.GitSyncService, logger, &svcConfig.App)
+	s.NoteHistoryService = service.NewNoteHistoryService(repos.NoteHistoryRepo, repos.NoteRepo, repos.UserRepo, s.VaultService, s.FolderService, s.NoteService, infra.Dispatcher, logger, &svcConfig.App)
 	s.ConflictService = service.NewConflictService(repos.NoteRepo, s.VaultService, logger)
 	s.ShareService = service.NewShareService(repos.ShareRepo, infra.TokenManager, repos.NoteRepo, repos.FileRepo, repos.VaultRepo, logger, svcConfig)
 	s.NoteLinkService = service.NewNoteLinkService(repos.NoteLinkRepo, repos.NoteRepo, s.VaultService)
