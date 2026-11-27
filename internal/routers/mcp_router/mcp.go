@@ -80,6 +80,12 @@ func NewMCPHandler(appContainer *app.App, wss *pkgapp.WebsocketServer) *MCPHandl
 			if val := r.Context().Value("uid"); val != nil {
 				ctx = context.WithValue(ctx, "uid", val)
 			}
+			if val := r.Context().Value("scope"); val != nil {
+				ctx = context.WithValue(ctx, "scope", val)
+			}
+			if val := r.Context().Value("vaults"); val != nil {
+				ctx = context.WithValue(ctx, "vaults", val)
+			}
 			return contextWithMCPRequestInfo(ctx, r, cfg)
 		}),
 	}
@@ -93,11 +99,16 @@ func NewMCPHandler(appContainer *app.App, wss *pkgapp.WebsocketServer) *MCPHandl
 	streamableOptions := []mcpserver.StreamableHTTPOption{
 		streamableLocalhostOption,
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
-			// uid is pre-injected into the request context by HandleStreamableHTTP
-			// before calling ServeHTTP, so we forward it here.
-			// uid 已由 HandleStreamableHTTP 在调用 ServeHTTP 前注入请求上下文，此处直接透传。
+			// uid, scope, and vaults are pre-injected into the request context by HandleStreamableHTTP
+			// before calling ServeHTTP, so we forward all of them here.
 			if val := r.Context().Value("uid"); val != nil {
 				ctx = context.WithValue(ctx, "uid", val)
+			}
+			if val := r.Context().Value("scope"); val != nil {
+				ctx = context.WithValue(ctx, "scope", val)
+			}
+			if val := r.Context().Value("vaults"); val != nil {
+				ctx = context.WithValue(ctx, "vaults", val)
 			}
 			return contextWithMCPRequestInfo(ctx, r, cfg)
 		}),

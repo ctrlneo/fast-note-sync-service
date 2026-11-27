@@ -1,6 +1,9 @@
 package webdav
 
 import (
+	"sync"
+
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/studio-b12/gowebdav"
 )
 
@@ -18,24 +21,44 @@ type WebDAV struct {
 	Config *Config
 }
 
-var clients = make(map[string]*WebDAV)
+var (
+	clientsMu sync.RWMutex
+	clients   = make(map[string]*WebDAV)
+)
+
+const maxCachedClients = 128
 
 // NewClient 创建一个新的 WebDAV 客户端实例。
 func NewClient(conf *Config) (*WebDAV, error) {
+	if err := util.ValidateOutboundURL(conf.Endpoint, []string{"http", "https"}); err != nil {
+		return nil, err
+	}
 	var endpoint = conf.Endpoint
 	var user = conf.User
 	var customPath = conf.CustomPath
+	key := endpoint + "|" + user + "|" + conf.Password + "|" + customPath
 
-	if clients[endpoint+user+customPath] != nil {
-		return clients[endpoint+user+customPath], nil
+	clientsMu.RLock()
+	if existing, ok := clients[key]; ok {
+		clientsMu.RUnlock()
+		return existing, nil
 	}
+	clientsMu.RUnlock()
 
 	c := gowebdav.NewClient(endpoint, user, conf.Password)
-	c.Connect()
+	c.SetTransport(util.NewSafeHTTPTransport())
+	_ = c.Connect()
 
-	clients[endpoint+user+customPath] = &WebDAV{
+	w := &WebDAV{
 		Client: c,
 		Config: conf,
 	}
-	return clients[endpoint+user+customPath], nil
+
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if len(clients) >= maxCachedClients {
+		clear(clients)
+	}
+	clients[key] = w
+	return w, nil
 }

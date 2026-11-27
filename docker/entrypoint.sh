@@ -1,20 +1,22 @@
 #!/bin/sh
+set -eu
 
-# 检查环境变量
-if [ -z "$P_NAME" ] || [ -z "$P_BIN" ]; then
-    echo "Error: P_NAME or P_BIN not set"
+if [ -z "${P_NAME:-}" ] || [ -z "${P_BIN:-}" ]; then
+    echo "Error: P_NAME or P_BIN not set" >&2
     exit 1
 fi
 
-# 切换目录
-cd "/${P_NAME}/" || { echo "Failed to cd to /${P_NAME}/"; exit 1; }
+cd "/${P_NAME}/" || { echo "Failed to cd to /${P_NAME}/" >&2; exit 1; }
 
-# 创建日志目录和文件
-mkdir -p storage/logs || { echo "Failed to create logs dir"; exit 1; }
-touch storage/logs/c.log || { echo "Failed to create c.log"; exit 1; }
+# Verify mounted config/storage directories are writable by the non-root container user (UID/GID 1000).
+for dir in "/${P_NAME}/config" "/${P_NAME}/storage"; do
+    if [ -d "$dir" ] && [ ! -w "$dir" ]; then
+        echo "Error: mounted directory '$dir' is not writable by uid=$(id -u) gid=$(id -g)." >&2
+        echo "Hint: on the host, ensure ownership matches the non-root container user: chown -R 1000:1000 <host_dir>" >&2
+        exit 1
+    fi
+done
 
-# 备份旧日志，统一后缀为 .log
-mv storage/logs/c.log "storage/logs/c_$(date '+%Y%m%d%H%M%S').log" || { echo "Failed to rename log"; exit 1; }
-
-# 运行程序并记录日志到 c.log
-"/${P_NAME}/${P_BIN}" run 2>&1 | tee storage/logs/c.log
+# Exec directly so SIGTERM reaches the Go server for graceful shutdown
+# and logs flow cleanly to container stdout/stderr without unbounded c.log files.
+exec "/${P_NAME}/${P_BIN}" run "$@"

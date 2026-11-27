@@ -28,6 +28,173 @@ func DeReceivePacket(data []byte) (WebSocketReceiveAction, []byte, error) {
 	return WebSocketReceiveAction(env.Type), env.Data, nil
 }
 
+// ExtractVaultFromProtobuf extracts the vault field from a protobuf business message for interceptor access control.
+// Returns (vault, hasVaultField, error).
+func ExtractVaultFromProtobuf(action WebSocketReceiveAction, data []byte) (string, bool, error) {
+	switch action {
+	case ClientReceiveInfo:
+		return "", false, nil
+	case NoteReceiveSync:
+		var m v1.NoteSyncRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case NoteReceiveModify:
+		var m v1.NoteModifyOrCreateRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case NoteReceiveCheck:
+		var m v1.NoteUpdateCheckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case NoteReceiveDelete:
+		var m v1.NoteDeleteRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case NoteReceiveRename:
+		var m v1.NoteRenameRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case NoteReceiveRePush:
+		var m v1.NoteGetRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileReceiveSync:
+		var m v1.FileSyncRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileReceiveUploadCheck:
+		var m v1.FileUploadCheckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileReceiveDelete:
+		var m v1.FileDeleteRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileReceiveRename:
+		var m v1.FileRenameRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileReceiveChunkDownload:
+		var m v1.FileChunkDownloadRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileReceiveRePush:
+		var m v1.FileGetRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingReceiveSync:
+		var m v1.SettingSyncRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingReceiveModify:
+		var m v1.SettingModifyOrCreateRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingReceiveCheck:
+		var m v1.SettingUpdateCheckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingReceiveDelete:
+		var m v1.SettingDeleteRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingReceiveClear:
+		var m v1.SettingClearRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingReceiveRePush:
+		var m v1.SettingGetRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FolderReceiveSync:
+		var m v1.FolderSyncRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FolderReceiveModify:
+		var m v1.FolderCreateRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FolderReceiveDelete:
+		var m v1.FolderDeleteRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FolderReceiveRename:
+		var m v1.FolderRenameRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case NoteSyncPageAck:
+		var m v1.NoteSyncPageAckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FileSyncPageAck:
+		var m v1.FileSyncPageAckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case SettingSyncPageAck:
+		var m v1.SettingSyncPageAckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	case FolderSyncPageAck:
+		var m v1.FolderSyncPageAckRequest
+		if err := proto.Unmarshal(data, &m); err != nil {
+			return "", true, err
+		}
+		return m.Vault, true, nil
+	default:
+		return "", false, fmt.Errorf("unknown action: %s", action)
+	}
+}
+
 // DeReceiveProtobufToDTO maps protobuf message data to target DTO object
 // DeReceiveProtobufToDTO 将接收到的 Protobuf 消息数据映射到目标 DTO 对象
 func DeReceiveProtobufToDTO(action WebSocketReceiveAction, data []byte, obj any) (bool, error) {

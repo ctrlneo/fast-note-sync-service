@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
@@ -54,4 +55,24 @@ func TestRewriteMarkdownImageLinks(t *testing.T) {
 	expected := `![demo](/api/share/file?id=42&share_token=share-token&password=pwd "title")`
 
 	assert.Equal(t, expected, rewritten, "image links should be rewritten to share API URLs")
+}
+
+func TestBuildSharedFileAPIURLAndHTMLEscaping(t *testing.T) {
+	u := buildSharedFileAPIURL(7, "tok&x=1", `p" onclick="alert(1)`)
+	assert.NotContains(t, u, `"`)
+	assert.Contains(t, u, "share_token=tok%26x%3D1")
+	assert.Contains(t, u, "password=p%22+onclick%3D%22alert%281%29")
+
+	fileRefs := map[string]*domain.File{
+		"./a.png": {ID: 7, Path: "a.png"},
+	}
+	out := rewriteHTMLImageSources(`<img src="./a.png" alt="x">`, fileRefs, "tok", `a"b`)
+	assert.Contains(t, out, "&amp;share_token=tok&amp;password=a%22b")
+}
+
+func TestAllowSharedNoteFilesContextDefaultAndOverride(t *testing.T) {
+	ctx := context.Background()
+	assert.True(t, allowSharedNoteFilesFromContext(ctx))
+	assert.False(t, allowSharedNoteFilesFromContext(WithAllowSharedNoteFiles(ctx, false)))
+	assert.True(t, allowSharedNoteFilesFromContext(WithAllowSharedNoteFiles(ctx, true)))
 }

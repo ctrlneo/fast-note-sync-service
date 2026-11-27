@@ -7,9 +7,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Proxy handles proxy headers and restores original request information based on trusted proxies
-// Proxy 根据可信代理处理代理头部并恢复原始请求信息
+// Proxy handles proxy headers and restores original request information based on trusted proxies.
+// Proxy 根据可信代理处理代理头部并恢复原始请求信息（默认不信任 CF-Connecting-IP，需本地 cloudflared 时请使用 ProxyWithOptions）。
 func Proxy(trustedProxies []string) gin.HandlerFunc {
+	return ProxyWithOptions(trustedProxies, false)
+}
+
+// ProxyWithOptions handles proxy headers and optionally trusts CF-Connecting-IP from loopback when Cloudflare Tunnel is enabled.
+func ProxyWithOptions(trustedProxies []string, trustCFHeader bool) gin.HandlerFunc {
 	// If trustedProxies is empty, default to loopback addresses only
 	// 如果 trustedProxies 为空，默认只信任本地回环地址
 	if len(trustedProxies) == 0 {
@@ -82,18 +87,15 @@ func Proxy(trustedProxies []string) gin.HandlerFunc {
 			}
 		}
 
-		// Trust CF-Connecting-IP only when the direct TCP connection originates from
-		// the loopback interface (127.0.0.1 / ::1). This is the fingerprint of a local
-		// cloudflared tunnel process — the only entity that connects from loopback and
-		// injects this header. An external attacker connecting directly to the origin
-		// cannot fake a loopback RemoteAddr at the TCP level.
-		//
-		// 仅当 TCP 直连来源为回环地址（127.0.0.1 / ::1）时，才信任 CF-Connecting-IP 头。
-		// 这是本地 cloudflared 进程的唯一特征——它是唯一从回环地址连接并注入该头的实体。
-		// 外部攻击者直连源站时，无法在 TCP 层伪造回环地址，因此此头会被忽略。
-		if cfIP := c.GetHeader("CF-Connecting-IP"); cfIP != "" {
-			if remoteHost == "127.0.0.1" || remoteHost == "::1" {
-				c.Request.RemoteAddr = cfIP + ":0"
+		// Trust CF-Connecting-IP only when Cloudflare Tunnel is explicitly enabled AND the
+		// direct TCP connection originates from loopback (127.0.0.1 / ::1), and the header
+		// parses as a valid IP address. This prevents local non-Cloudflare reverse proxies
+		// (e.g. Nginx) from allowing clients to spoof RemoteAddr via CF-Connecting-IP.
+		if trustCFHeader {
+			if cfIP := c.GetHeader("CF-Connecting-IP"); cfIP != "" {
+				if (remoteHost == "127.0.0.1" || remoteHost == "::1") && net.ParseIP(cfIP) != nil {
+					c.Request.RemoteAddr = net.JoinHostPort(cfIP, "0")
+				}
 			}
 		}
 

@@ -1,13 +1,14 @@
 package aws_s3
 
 import (
-	"context"
+	"sync"
+	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/pkg/errors"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func cacheKey(conf *Config) string {
@@ -28,7 +29,12 @@ type S3 struct {
 	Config          *Config
 }
 
-var clients = make(map[string]*S3)
+var (
+	clientsMu sync.RWMutex
+	clients   = make(map[string]*S3)
+)
+
+const maxCachedClients = 128
 
 func NewClient(conf *Config) (*S3, error) {
 	var region = conf.Region
@@ -36,24 +42,32 @@ func NewClient(conf *Config) (*S3, error) {
 	var accessKeySecret = conf.AccessKeySecret
 
 	key := cacheKey(conf)
-	if clients[key] != nil {
-		return clients[key], nil
+	clientsMu.RLock()
+	if existing, ok := clients[key]; ok {
+		clientsMu.RUnlock()
+		return existing, nil
 	}
+	clientsMu.RUnlock()
 
-	cfg, err := config.LoadDefaultConfig(context.TODO(),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyId, accessKeySecret, "")),
-		config.WithRegion(region),
-	)
-	if err != nil {
-		return nil, errors.Wrap(err, "aws_s3")
+	cfg := aws.Config{
+		Region:      region,
+		Credentials: credentials.NewStaticCredentialsProvider(accessKeyId, accessKeySecret, ""),
+		HTTPClient:  util.NewSafeHTTPClient(60 * time.Second),
 	}
 
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {})
 
-	clients[key] = &S3{
+	c := &S3{
 		S3Client:        client,
 		TransferManager: transfermanager.New(client),
 		Config:          conf,
 	}
-	return clients[key], nil
+
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if len(clients) >= maxCachedClients {
+		clear(clients)
+	}
+	clients[key] = c
+	return c, nil
 }

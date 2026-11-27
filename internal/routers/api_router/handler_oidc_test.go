@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	appconfig "github.com/haierkeys/fast-note-sync-service/internal/config"
+	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	internaloidc "github.com/haierkeys/fast-note-sync-service/internal/oidc"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/stretchr/testify/assert"
@@ -90,6 +91,37 @@ func TestOIDCHandlerStartRedirectsToSelectedProvider(t *testing.T) {
 	location := w.Header().Get("Location")
 	assert.True(t, strings.HasPrefix(location, "https://keycloak.example.com/realms/fns/auth?"))
 	assert.Contains(t, location, "redirectTo=%2Fwebgui%2F")
+	// Verify state binding cookie is set with HttpOnly
+	setCookie := w.Header().Get("Set-Cookie")
+	assert.Contains(t, setCookie, oidcStateCookieName+"=")
+	assert.Contains(t, setCookie, "HttpOnly")
+}
+
+func TestOIDCHandlerCallbackRejectsMissingStateCookie(t *testing.T) {
+	handler := newTestOIDCHandler()
+	c, w := newOIDCTestContext("GET", "/api/user/auth/oidc/callback/dex?state=forged-state&code=abc")
+	c.Params = gin.Params{{Key: "providerID", Value: "dex"}}
+
+	handler.Callback(c)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "state cookie")
+}
+
+func TestNormalizeOIDCRedirectAndCallbackHTMLEscaping(t *testing.T) {
+	assert.Equal(t, "/webgui/", normalizeOIDCRedirect("/webgui/"))
+	assert.Equal(t, "/", normalizeOIDCRedirect("https://evil.example"))
+	assert.Equal(t, "/", normalizeOIDCRedirect("//evil.example"))
+	assert.Equal(t, "/", normalizeOIDCRedirect(`/\evil.example`))
+	assert.Equal(t, "/", normalizeOIDCRedirect(`/</script><script>alert(1)</script>`))
+	assert.Equal(t, "/", normalizeOIDCRedirect("/foo\"bar"))
+
+	htmlOut := renderOIDCCallbackSuccessHTML(&dto.UserDTO{
+		UID:      1,
+		Username: "</script><script>alert(1)</script>",
+		Token:    "tok",
+	}, `</script><script>alert(1)</script>`)
+	assert.NotContains(t, htmlOut, "<script>alert(1)</script>")
 }
 
 type fakeOIDCProvider struct {

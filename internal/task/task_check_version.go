@@ -75,6 +75,10 @@ type CheckVersionTask struct {
 
 func init() {
 	RegisterWithApp(func(appContainer *app.App) (Task, error) {
+		cfg := appContainer.Config()
+		if cfg == nil || cfg.App.CheckVersionEnabled == nil || !*cfg.App.CheckVersionEnabled {
+			return nil, nil
+		}
 		return &CheckVersionTask{
 			app: appContainer,
 		}, nil

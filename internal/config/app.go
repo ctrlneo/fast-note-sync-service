@@ -43,7 +43,7 @@ type AppSettings struct {
 
 	// Worker Pool configurations
 	// Worker Pool 配置
-	WorkerPoolMaxWorkers int `yaml:"worker-pool-max-workers" default:"100"`
+	WorkerPoolMaxWorkers int `yaml:"worker-pool-max-workers" default:"16"`
 	WorkerPoolQueueSize  int `yaml:"worker-pool-queue-size" default:"1000"`
 
 	// Write Queue configurations
@@ -54,8 +54,8 @@ type AppSettings struct {
 
 	// WebSocket configurations
 	// WebSocket 配置
-	WebSocketReadMaxPayloadSize   string `yaml:"ws-read-max-payload-size" default:"128MB"`
-	WebSocketWriteMaxPayloadSize  string `yaml:"ws-write-max-payload-size" default:"128MB"`
+	WebSocketReadMaxPayloadSize   string `yaml:"ws-read-max-payload-size" default:"32MB"`
+	WebSocketWriteMaxPayloadSize  string `yaml:"ws-write-max-payload-size" default:"32MB"`
 	WebSocketParallelEnabled      *bool  `yaml:"ws-parallel-enabled" default:"true"`
 	WebSocketParallelGolimit      int    `yaml:"ws-parallel-golimit" default:"3"`
 	WebSocketCheckUtf8Enabled     *bool  `yaml:"ws-check-utf8-enabled" default:"true"`
@@ -74,6 +74,13 @@ type AppSettings struct {
 	// PullReleaseChannel update version channel: stable | beta
 	// PullReleaseChannel 更新版本通道：stable（正式版） | beta（测试版）
 	PullReleaseChannel string `yaml:"pull-release-channel" default:"stable"`
+
+	// CheckVersionEnabled controls periodic outbound version checks (GitHub/CNB). Default false.
+	// CheckVersionEnabled 控制是否启用周期性外部版本检查（默认关闭，减少无关外联）。
+	CheckVersionEnabled *bool `yaml:"check-version-enabled" default:"false"`
+	// UpdateSupportEnabled controls periodic outbound sponsor/support record fetches. Default false.
+	// UpdateSupportEnabled 控制是否启用周期性外部打赏记录拉取（默认关闭，减少无关外联）。
+	UpdateSupportEnabled *bool `yaml:"update-support-enabled" default:"false"`
 
 	// ShortLink configurations
 	// 短链配置

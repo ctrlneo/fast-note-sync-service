@@ -128,6 +128,9 @@ func (s *folderService) List(ctx context.Context, uid int64, params *dto.FolderL
 }
 
 func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *dto.FolderCreateRequest) (*dto.FolderDTO, error) {
+	if params.Path != "" && !util.ValidateRelativePath(params.Path) {
+		return nil, code.ErrorInvalidParams.WithDetails("invalid folder path")
+	}
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return nil, err
@@ -325,6 +328,9 @@ func (s *folderService) ListByUpdatedTimestamp(ctx context.Context, uid int64, v
 }
 
 func (s *folderService) Rename(ctx context.Context, uid int64, params *dto.FolderRenameRequest) (*dto.FolderDTO, *dto.FolderDTO, error) {
+	if params.Path != "" && !util.ValidateRelativePath(params.Path) {
+		return nil, nil, code.ErrorInvalidParams.WithDetails("invalid target folder path")
+	}
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return nil, nil, err

@@ -31,11 +31,12 @@ type Provider struct {
 }
 
 type Claims struct {
-	Subject     string
-	Email       string
-	Username    string
-	DisplayName string
-	Raw         map[string]interface{}
+	Subject       string
+	Email         string
+	EmailVerified bool
+	Username      string
+	DisplayName   string
+	Raw           map[string]interface{}
 }
 
 type providerMetadata struct {
@@ -125,11 +126,12 @@ func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonce strin
 	}
 
 	return &Claims{
-		Subject:     strings.TrimSpace(verified.Subject),
-		Email:       stringClaim(verified.Raw, "email"),
-		Username:    stringClaim(verified.Raw, "preferred_username"),
-		DisplayName: stringClaim(verified.Raw, "name"),
-		Raw:         verified.Raw,
+		Subject:       strings.TrimSpace(verified.Subject),
+		Email:         stringClaim(verified.Raw, "email"),
+		EmailVerified: boolClaim(verified.Raw, "email_verified"),
+		Username:      stringClaim(verified.Raw, "preferred_username"),
+		DisplayName:   stringClaim(verified.Raw, "name"),
+		Raw:           verified.Raw,
 	}, nil
 }
 
@@ -168,4 +170,15 @@ func codeChallenge(verifier string) string {
 func stringClaim(claims map[string]interface{}, name string) string {
 	value, _ := claims[name].(string)
 	return strings.TrimSpace(value)
+}
+
+func boolClaim(claims map[string]interface{}, name string) bool {
+	switch v := claims[name].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	default:
+		return false
+	}
 }

@@ -7,6 +7,7 @@ package workerpool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -170,14 +171,24 @@ func (p *Pool) executeTask(task taskWrapper) {
 	// 检查告警阈值
 	p.checkWarningThreshold()
 
-	// Execute task
-	// 执行任务
+	// Execute task with panic recovery to prevent a single task panic from crashing the server process
+	// 带 panic 恢复地执行任务，防止单个任务 panic 导致整个服务端进程崩溃
 	var err error
 	select {
 	case <-task.ctx.Done():
 		err = ErrTaskCancelled
 	default:
-		err = task.fn(task.ctx)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					p.logger.Error("worker pool task panicked",
+						zap.Any("panic", r),
+						zap.Stack("stack"))
+					err = fmt.Errorf("worker pool task panicked: %v", r)
+				}
+			}()
+			err = task.fn(task.ctx)
+		}()
 	}
 
 	// Send results

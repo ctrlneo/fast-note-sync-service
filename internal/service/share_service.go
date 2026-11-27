@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"html"
 	"mime"
 	"net/http"
 	"net/url"
@@ -123,6 +124,10 @@ type ShareService interface {
 	// GetActiveNotePathsByVault 返回指定 vault 下所有有效分享的笔记路径列表
 	GetActiveNotePathsByVault(ctx context.Context, uid int64, vaultName string) ([]string, error)
 
+	// GetShareResourceMeta resolves the vault name and resource type ("note"|"file") owning a share ID
+	// GetShareResourceMeta 解析指定分享记录 ID 所属的仓库名称与资源类型
+	GetShareResourceMeta(ctx context.Context, uid int64, shareID int64) (vaultName string, resType string, err error)
+
 	// Shutdown shuts down the service and flushes remaining data
 	// Shutdown 关闭服务并同步最后的数据
 	Shutdown(ctx context.Context) error
@@ -178,6 +183,21 @@ func NewShareService(repo domain.UserShareRepository, tokenManager pkgapp.TokenM
 	return s
 }
 
+type allowSharedNoteFilesKey struct{}
+
+// WithAllowSharedNoteFiles controls whether ShareGenerate automatically authorizes
+// embedded vault attachments referenced inside a shared note. Defaults to true when unset.
+func WithAllowSharedNoteFiles(ctx context.Context, allow bool) context.Context {
+	return context.WithValue(ctx, allowSharedNoteFilesKey{}, allow)
+}
+
+func allowSharedNoteFilesFromContext(ctx context.Context) bool {
+	if v, ok := ctx.Value(allowSharedNoteFilesKey{}).(bool); ok {
+		return v
+	}
+	return true
+}
+
 // ShareGenerate generates and stores share token
 // ShareGenerate 生成并存储分享 Token
 func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64) (*dto.ShareCreateResponse, error) {
@@ -206,16 +226,18 @@ func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName s
 			mainType = "note"
 			noteIDStr := strconv.FormatInt(note.ID, 10)
 			resolvedResources["note"] = []string{noteIDStr}
-			fileRefs, err := s.resolveSharedNoteFiles(ctx, uid, note.VaultID, note.Path, note.Content)
-			if err != nil {
-				s.logger.Warn("ShareGenerate resolveSharedNoteFiles failed", zap.Error(err), zap.String("notePath", note.Path))
-			} else {
-				for _, file := range fileRefs {
-					fileIDStr := strconv.FormatInt(file.ID, 10)
-					// Avoid duplicate authorization
-					// 避免重复授权
-					if !util.Inarray(resolvedResources["file"], fileIDStr) {
-						resolvedResources["file"] = append(resolvedResources["file"], fileIDStr)
+			if allowSharedNoteFilesFromContext(ctx) {
+				fileRefs, err := s.resolveSharedNoteFiles(ctx, uid, note.VaultID, note.Path, note.Content)
+				if err != nil {
+					s.logger.Warn("ShareGenerate resolveSharedNoteFiles failed", zap.Error(err), zap.String("notePath", note.Path))
+				} else {
+					for _, file := range fileRefs {
+						fileIDStr := strconv.FormatInt(file.ID, 10)
+						// Avoid duplicate authorization
+						// 避免重复授权
+						if !util.Inarray(resolvedResources["file"], fileIDStr) {
+							resolvedResources["file"] = append(resolvedResources["file"], fileIDStr)
+						}
 					}
 				}
 			}
@@ -358,6 +380,7 @@ func (s *shareService) VerifyShare(ctx context.Context, token string, rid string
 	}
 
 	entity.Resources = share.Resources
+	entity.HasPassword = share.Password != ""
 
 	ids, ok := share.Resources[rtp]
 	if !ok {
@@ -551,6 +574,7 @@ func (s *shareService) ListShares(ctx context.Context, uid int64, sortBy string,
 		item := &dto.ShareListItem{
 			ID:           share.ID,
 			UID:          share.UID,
+			ResType:      share.ResType,
 			Resources:    share.Resources,
 			Status:       share.Status,
 			ViewCount:    share.ViewCount,
@@ -586,6 +610,12 @@ func (s *shareService) ListShares(ctx context.Context, uid int64, sortBy string,
 		case "file":
 			if file, ok := fileMap[share.ResID]; ok {
 				item.Title = filepath.Base(file.Path)
+				if name, ok := vaultNameCache[file.VaultID]; ok {
+					item.VaultName = name
+				} else if v, err := s.vaultRepo.GetByID(ctx, file.VaultID, uid); err == nil && v != nil {
+					vaultNameCache[file.VaultID] = v.Name
+					item.VaultName = v.Name
+				}
 			}
 		}
 
@@ -751,6 +781,37 @@ func (s *shareService) GetActiveNotePathsByVault(ctx context.Context, uid int64,
 	return paths, nil
 }
 
+// GetShareResourceMeta resolves the vault name and resource type ("note"|"file") owning a share ID
+// GetShareResourceMeta 解析指定分享记录 ID 所属的仓库名称与资源类型
+func (s *shareService) GetShareResourceMeta(ctx context.Context, uid int64, shareID int64) (string, string, error) {
+	share, err := s.repo.GetByID(ctx, uid, shareID)
+	if err != nil || share == nil {
+		return "", "", err
+	}
+	var vaultID int64
+	switch share.ResType {
+	case "note":
+		note, err := s.noteRepo.GetByID(ctx, share.ResID, uid)
+		if err != nil || note == nil {
+			return "", share.ResType, err
+		}
+		vaultID = note.VaultID
+	case "file":
+		file, err := s.fileRepo.GetByID(ctx, share.ResID, uid)
+		if err != nil || file == nil {
+			return "", share.ResType, err
+		}
+		vaultID = file.VaultID
+	default:
+		return "", share.ResType, nil
+	}
+	vault, err := s.vaultRepo.GetByID(ctx, vaultID, uid)
+	if err != nil || vault == nil {
+		return "", share.ResType, err
+	}
+	return vault.Name, share.ResType, nil
+}
+
 // GetSharedNote retrieves specific shared note details
 // GetSharedNote 获取分享的单条笔记详情
 func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, noteID int64, password string) (*dto.NoteDTO, error) {
@@ -789,15 +850,26 @@ func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, not
 		s.logger.Warn("GetSharedNote resolveSharedNoteFiles failed", zap.Error(err), zap.String("notePath", note.Path))
 	}
 
+	// Never escalate or mutate authorized file resources during public GetSharedNote reads;
+	// only rewrite/render attachments that were explicitly authorized in shareEntity.Resources["file"].
+	// 公开读取绝不动态扩大附件授权集合；仅重写已在 shareEntity.Resources["file"] 中授权的附件链接。
 	if len(fileRefs) > 0 {
-		updatedResources, changed := mergeShareFileResources(shareEntity.Resources, fileRefs)
-		if changed {
-			if err := s.repo.UpdateResources(ctx, shareEntity.UID, shareEntity.SID, updatedResources); err != nil {
-				s.logger.Warn("GetSharedNote UpdateResources failed", zap.Error(err), zap.Int64("shareID", shareEntity.SID))
-			} else {
-				shareEntity.Resources = updatedResources
+		authorizedFiles := make(map[string]struct{}, len(shareEntity.Resources["file"]))
+		for _, id := range shareEntity.Resources["file"] {
+			authorizedFiles[id] = struct{}{}
+		}
+		filtered := make(map[string]*domain.File, len(fileRefs))
+		for rawRef, f := range fileRefs {
+			if _, ok := authorizedFiles[strconv.FormatInt(f.ID, 10)]; ok {
+				filtered[rawRef] = f
 			}
 		}
+		fileRefs = filtered
+	}
+
+	effectivePassword := ""
+	if shareEntity.HasPassword {
+		effectivePassword = password
 	}
 
 	// Handle Obsidian attachment embedded tags ![[...]]
@@ -830,7 +902,8 @@ func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, not
 			return match
 		}
 
-		apiUrl := buildSharedFileAPIURL(file.ID, shareToken, password)
+		apiUrl := html.EscapeString(buildSharedFileAPIURL(file.ID, shareToken, effectivePassword))
+		escapedPath := html.EscapeString(rawPath)
 		lowerPath := strings.ToLower(file.Path)
 		ext := filepath.Ext(lowerPath)
 
@@ -851,17 +924,17 @@ func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, not
 					height = ` height="` + sizeMatch[2] + `"`
 				}
 			}
-			return `<img src="` + apiUrl + `" alt="` + rawPath + `"` + width + height + ` />`
+			return `<img src="` + apiUrl + `" alt="` + escapedPath + `"` + width + height + ` />`
 		} else if isVideo {
 			return `<video src="` + apiUrl + `" controls style="max-width:100%"></video>`
 		} else if isAudio {
 			return `<audio src="` + apiUrl + `" controls></audio>`
 		} else {
-			return `<a href="` + apiUrl + `" target="_blank">📎 ` + rawPath + `</a>`
+			return `<a href="` + apiUrl + `" target="_blank">📎 ` + escapedPath + `</a>`
 		}
 	})
-	newContent = rewriteMarkdownImageLinks(newContent, fileRefs, shareToken, password)
-	newContent = rewriteHTMLImageSources(newContent, fileRefs, shareToken, password)
+	newContent = rewriteMarkdownImageLinks(newContent, fileRefs, shareToken, effectivePassword)
+	newContent = rewriteHTMLImageSources(newContent, fileRefs, shareToken, effectivePassword)
 	// Rewrite any inline HTML <video>/<audio>/<source> the user wrote
 	// directly in their note. Each tag has the same `src` capture shape as
 	// <img>, so reuse rewriteHTMLMediaSources for all three. This pairs with
@@ -874,9 +947,9 @@ func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, not
 	// 该步骤与 extractSharedNoteFileRefs 中的 htmlMediaRegexes 循环成对使用：
 	// 提取负责把 src 路径放进分享授权资源，重写则把 src 替换为分享 API URL，
 	// 否则分享视图里的播放器拿到的是原始 vault 路径，没有授权也就无法加载。
-	newContent = rewriteHTMLMediaSources(newContent, htmlVideoRegex, "video", fileRefs, shareToken, password)
-	newContent = rewriteHTMLMediaSources(newContent, htmlAudioRegex, "audio", fileRefs, shareToken, password)
-	newContent = rewriteHTMLMediaSources(newContent, htmlSourceRegex, "source", fileRefs, shareToken, password)
+	newContent = rewriteHTMLMediaSources(newContent, htmlVideoRegex, "video", fileRefs, shareToken, effectivePassword)
+	newContent = rewriteHTMLMediaSources(newContent, htmlAudioRegex, "audio", fileRefs, shareToken, effectivePassword)
+	newContent = rewriteHTMLMediaSources(newContent, htmlSourceRegex, "source", fileRefs, shareToken, effectivePassword)
 	noteDTO.Content = newContent
 
 	return noteDTO, nil
@@ -1108,9 +1181,9 @@ func rewriteMarkdownImageLinks(content string, fileRefs map[string]*domain.File,
 		// 对应物。
 		switch detectMediaKindByExt(file.Path) {
 		case "video":
-			return `<video src="` + apiURL + `" controls style="max-width:100%"></video>`
+			return `<video src="` + html.EscapeString(apiURL) + `" controls style="max-width:100%"></video>`
 		case "audio":
-			return `<audio src="` + apiURL + `" controls></audio>`
+			return `<audio src="` + html.EscapeString(apiURL) + `" controls></audio>`
 		}
 
 		// Image (default) — preserve the original markdown image form, only
@@ -1137,7 +1210,7 @@ func rewriteHTMLImageSources(content string, fileRefs map[string]*domain.File, s
 			return match
 		}
 
-		return "<img" + submatches[1] + "src=" + submatches[2] + buildSharedFileAPIURL(file.ID, shareToken, password) + submatches[2] + submatches[4] + ">"
+		return "<img" + submatches[1] + "src=" + submatches[2] + html.EscapeString(buildSharedFileAPIURL(file.ID, shareToken, password)) + submatches[2] + submatches[4] + ">"
 	})
 }
 
@@ -1173,14 +1246,14 @@ func rewriteHTMLMediaSources(content string, re *regexp.Regexp, tagName string, 
 			return match
 		}
 
-		return "<" + tagName + submatches[1] + "src=" + submatches[2] + buildSharedFileAPIURL(file.ID, shareToken, password) + submatches[2] + submatches[4] + ">"
+		return "<" + tagName + submatches[1] + "src=" + submatches[2] + html.EscapeString(buildSharedFileAPIURL(file.ID, shareToken, password)) + submatches[2] + submatches[4] + ">"
 	})
 }
 
 func buildSharedFileAPIURL(fileID int64, shareToken string, password string) string {
-	apiURL := "/api/share/file?id=" + strconv.FormatInt(fileID, 10) + "&share_token=" + shareToken
+	apiURL := "/api/share/file?id=" + strconv.FormatInt(fileID, 10) + "&share_token=" + url.QueryEscape(shareToken)
 	if password != "" {
-		apiURL += "&password=" + password
+		apiURL += "&password=" + url.QueryEscape(password)
 	}
 	return apiURL
 }

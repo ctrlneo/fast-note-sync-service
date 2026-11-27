@@ -7,8 +7,27 @@ import (
 )
 
 func TestNewClient(t *testing.T) {
-	config := &Config{
+	// Verify SSRF protection blocks localhost and metadata endpoints
+	_, err := NewClient(&Config{
 		Endpoint:        "http://localhost:9000",
+		Region:          "us-east-1",
+		BucketName:      "test-bucket",
+		AccessKeyID:     "minio-ssrf-key",
+		AccessKeySecret: "minio-ssrf-secret",
+	})
+	assert.Error(t, err)
+
+	_, err = NewClient(&Config{
+		Endpoint:        "http://169.254.169.254",
+		Region:          "us-east-1",
+		BucketName:      "test-bucket",
+		AccessKeyID:     "minio-meta-key",
+		AccessKeySecret: "minio-meta-secret",
+	})
+	assert.Error(t, err)
+
+	config := &Config{
+		Endpoint:        "https://93.184.216.34:9000",
 		Region:          "us-east-1",
 		BucketName:      "test-bucket",
 		AccessKeyID:     "minio-test-key",

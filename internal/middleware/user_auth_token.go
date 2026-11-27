@@ -31,6 +31,7 @@ func UserAuthTokenWithConfig(secretKey string, tokenService service.TokenService
 		// 注入服务端 Token 属性，供下游中间件（如 RequireWebGUI）进行联合校验，防止请求头伪造绕过
 		c.Set("token_issue_type", dbToken.IssueType)
 		c.Set("token_client_type", dbToken.ClientType)
+		c.Set("req_client_type", resolveRequestClientType(c, dbToken))
 		c.Next()
 	}
 }
@@ -78,13 +79,7 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 		return nil, "", "", nil, code.ErrorInvalidUserAuthToken.WithDetails("Token has been rotated")
 	}
 
-	reqClientType := c.GetHeader("x-client")
-	if reqClientType == "" {
-		reqClientType = c.Query("client")
-	}
-	if reqClientType == "" && dbToken.IssueType == 1 && isHeaderlessLoginTokenResourceRead(c) {
-		reqClientType = dbToken.ClientType
-	}
+	reqClientType := resolveRequestClientType(c, dbToken)
 
 	if dbToken.IssueType == 1 && !app.MatchWildcard(dbToken.ClientType, reqClientType) {
 		return nil, "", "", nil, code.ErrorAuthTokenClientRestricted.WithDetails("Client mismatch")
@@ -107,12 +102,14 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 	isRead := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 	var function string
 
+	isShareEndpoint := strings.HasPrefix(path, "/api/share")
 	var resource string
-	if (path == "/api/vault" && isRead) || strings.HasPrefix(path, "/api/note") || strings.HasPrefix(path, "/api/folder") {
+	switch {
+	case (path == "/api/vault" && isRead) || strings.HasPrefix(path, "/api/note") || strings.HasPrefix(path, "/api/folder"):
 		resource = "note"
-	} else if strings.HasPrefix(path, "/api/file") || strings.HasPrefix(path, "/api/storage") {
+	case strings.HasPrefix(path, "/api/file") || strings.HasPrefix(path, "/api/storage"):
 		resource = "file"
-	} else if strings.HasPrefix(path, "/api/setting") || strings.HasPrefix(path, "/api/admin/config") {
+	case strings.HasPrefix(path, "/api/setting") || strings.HasPrefix(path, "/api/admin") || strings.HasPrefix(path, "/api/vault") || strings.HasPrefix(path, "/api/backup") || strings.HasPrefix(path, "/api/git-sync") || strings.HasPrefix(path, "/api/token") || strings.HasPrefix(path, "/api/sync-logs"):
 		resource = "config"
 	}
 
@@ -129,29 +126,57 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 		protocol = "mcp"
 	}
 
-	if path != "/api/health" && !app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, function) {
-		resPath := c.Query("path")
-		if resPath == "" {
-			resPath = c.Query("name")
+	if path != "/api/health" {
+		var permitted bool
+		if isShareEndpoint {
+			// Share endpoints operate on either notes or files; require at least one matching
+			// resource permission here, then enforce exact note vs file RBAC inside ShareHandler.
+			if isRead {
+				permitted = app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "note_r") ||
+					app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "file_r")
+			} else {
+				permitted = app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "note_w") ||
+					app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, "file_w")
+			}
+		} else {
+			permitted = app.VerifyPermissions(dbToken.Scope, protocol, reqClientType, function)
 		}
-		if resPath == "" {
-			resPath = c.Query("file")
+		if !permitted {
+			resPath := c.Query("path")
+			if resPath == "" {
+				resPath = c.Query("name")
+			}
+			if resPath == "" {
+				resPath = c.Query("file")
+			}
+			if resPath == "" {
+				resPath = path
+			}
+			return nil, "", "", nil, code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied: " + resPath)
 		}
-		if resPath == "" {
-			resPath = path
-		}
-		return nil, "", "", nil, code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied: " + resPath)
 	}
 
 	if dbToken.Vaults != "" {
-		targetVault := app.RequestParam(c, "vault")
-		if targetVault != "" && !util.VerifyVaultAccess(dbToken.Vaults, targetVault) {
-			return nil, "", "", nil, code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: " + targetVault)
+		// Validate EVERY vault value across query, form, and JSON body to prevent parameter pollution
+		for _, targetVault := range app.RequestParamValues(c, "vault") {
+			if !util.VerifyVaultAccess(dbToken.Vaults, targetVault) {
+				return nil, "", "", nil, code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: " + targetVault)
+			}
 		}
 	}
 
+	// Snapshot request fields synchronously before launching goroutine to avoid gin.Context reuse data races
+	// 在启动异步协程前同步拷贝请求字段快照，避免 Gin 复用 gin.Context 导致的数据竞争
+	rawClientName := c.GetHeader("x-client-name")
+	clientVersion := c.GetHeader("x-client-version")
+	clientIP := c.ClientIP()
+	userAgent := c.GetHeader("User-Agent")
+	statusCode := int64(c.Writer.Status())
+	tokenID := dbToken.ID
+	tokenUID := dbToken.UID
+
 	go func() {
-		clientName := c.GetHeader("x-client-name")
+		clientName := rawClientName
 		if clientName != "" {
 			if decoded, err := url.QueryUnescape(clientName); err == nil {
 				clientName = decoded
@@ -159,20 +184,31 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 		}
 
 		log := &domain.AuthTokenLog{
-			TokenID:       dbToken.ID,
-			UID:           dbToken.UID,
+			TokenID:       tokenID,
+			UID:           tokenUID,
 			Protocol:      protocol,
 			Client:        reqClientType,
 			ClientName:    clientName,
-			ClientVersion: c.GetHeader("x-client-version"),
-			IP:            c.ClientIP(),
-			UA:            c.GetHeader("User-Agent"),
-			StatusCode:    int64(c.Writer.Status()),
+			ClientVersion: clientVersion,
+			IP:            clientIP,
+			UA:            userAgent,
+			StatusCode:    statusCode,
 		}
 		_ = tokenService.RecordAccessLog(context.Background(), log)
 	}()
 
 	return user, dbToken.Scope, dbToken.Vaults, dbToken, nil
+}
+
+func resolveRequestClientType(c *gin.Context, dbToken *domain.AuthToken) string {
+	reqClientType := c.GetHeader("x-client")
+	if reqClientType == "" {
+		reqClientType = c.Query("client")
+	}
+	if reqClientType == "" && dbToken != nil && dbToken.IssueType == 1 && isHeaderlessLoginTokenResourceRead(c) {
+		reqClientType = dbToken.ClientType
+	}
+	return reqClientType
 }
 
 func isHeaderlessLoginTokenResourceRead(c *gin.Context) bool {

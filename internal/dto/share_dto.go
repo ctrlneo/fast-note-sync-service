@@ -85,9 +85,10 @@ type ShareCreateResponse struct {
 // ShareListItem Represents a share item in list
 // ShareListItem 分享列表项
 type ShareListItem struct {
-	ID           int64               `json:"id"`           // Share ID // 分享记录 ID
-	UID          int64               `json:"uid"`          // User ID // 用户 ID
-	Title        string              `json:"title"`        // Resource title (note title or file name) // 资源标题（笔记标题或文件名）
+	ID           int64               `json:"id"`                // Share ID // 分享记录 ID
+	UID          int64               `json:"uid"`               // User ID // 用户 ID
+	ResType      string              `json:"resType,omitempty"` // Resource type: note or file // 资源类型：note 或 file
+	Title        string              `json:"title"`             // Resource title (note title or file name) // 资源标题（笔记标题或文件名）
 	URL          string              `json:"url"`          // Share URL (path format: /id/token) // 分享 URL (路径格式: /id/token)
 	Resources    map[string][]string `json:"res"`          // Authorized resources // 资源授权列表
 	NotePath     string              `json:"notePath"`     // Note path, for frontend share filter matching // 笔记路径，用于前端分享筛选匹配

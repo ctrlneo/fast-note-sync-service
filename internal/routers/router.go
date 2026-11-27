@@ -30,6 +30,18 @@ var methodLimiters = limiter.NewMethodLimiter().AddBuckets(
 		Quantum:      1,
 	},
 	limiter.BucketRule{
+		Key:          "/api/user/register",
+		FillInterval: 10 * time.Second,
+		Capacity:     5,
+		Quantum:      1,
+	},
+	limiter.BucketRule{
+		Key:          "/api/user/sync",
+		FillInterval: time.Second,
+		Capacity:     20,
+		Quantum:      2,
+	},
+	limiter.BucketRule{
 		Key:          "/api/share/verify",
 		FillInterval: time.Second,
 		Capacity:     10,
@@ -68,9 +80,9 @@ func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalT
 				Enabled:               *cfg.App.WebSocketCompressionEnabled,
 				Level:                 cfg.App.WebSocketCompressionLevel,
 				Threshold:             cfg.App.WebSocketCompressionThreshold,
-				ServerContextTakeover: true,
-				ClientContextTakeover: true,
-			}, // Enable compression from config
+				ServerContextTakeover: false,
+				ClientContextTakeover: false,
+			}, // Enable compression from config without retaining per-connection zlib context memory
 			// 从配置开启压缩
 			ParallelGolimit:    cfg.App.WebSocketParallelGolimit,
 			ReadMaxPayloadSize: int(util.ParseSize(cfg.App.WebSocketReadMaxPayloadSize, 1024*1024*64)), // Load from config, default 64MB
@@ -90,7 +102,8 @@ func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalT
 	initWebSocketRoutes(wss, appContainer)
 
 	r := gin.New()
-	r.Use(middleware.Proxy(cfg.Server.TrustedProxies))
+	applyTrustedProxies(r, cfg.Server.TrustedProxies)
+	r.Use(middleware.ProxyWithOptions(cfg.Server.TrustedProxies, cfg.Cloudflare.Enabled))
 	r.Use(middleware.Cors(cfg.Server.CORSAllowedOrigins, cfg.Server.ExtApiUrl))
 	if len(cfg.Server.CustomResponseHeaders) > 0 {
 		r.Use(middleware.CustomHeaders(cfg.Server.CustomResponseHeaders))
@@ -125,10 +138,19 @@ func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalT
 	return r
 }
 
+func applyTrustedProxies(r *gin.Engine, trustedProxies []string) {
+	if len(trustedProxies) == 0 {
+		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+		return
+	}
+	_ = r.SetTrustedProxies(trustedProxies)
+}
+
 func NewWebGuiRouter(frontendFiles embed.FS, appContainer *app.App) *gin.Engine {
 	cfg := appContainer.Config()
 	r := gin.New()
-	r.Use(middleware.Proxy(cfg.Server.TrustedProxies))
+	applyTrustedProxies(r, cfg.Server.TrustedProxies)
+	r.Use(middleware.ProxyWithOptions(cfg.Server.TrustedProxies, cfg.Cloudflare.Enabled))
 	r.Use(middleware.Cors(cfg.Server.CORSAllowedOrigins, cfg.Server.ExtApiUrl))
 	if len(cfg.Server.CustomResponseHeaders) > 0 {
 		r.Use(middleware.CustomHeaders(cfg.Server.CustomResponseHeaders))
@@ -145,7 +167,8 @@ func NewWebGuiRouter(frontendFiles embed.FS, appContainer *app.App) *gin.Engine 
 func NewShareRouter(frontendFiles embed.FS, appContainer *app.App) *gin.Engine {
 	cfg := appContainer.Config()
 	r := gin.New()
-	r.Use(middleware.Proxy(cfg.Server.TrustedProxies))
+	applyTrustedProxies(r, cfg.Server.TrustedProxies)
+	r.Use(middleware.ProxyWithOptions(cfg.Server.TrustedProxies, cfg.Cloudflare.Enabled))
 	r.Use(middleware.Cors(cfg.Server.CORSAllowedOrigins, cfg.Server.ExtApiUrl))
 	if len(cfg.Server.CustomResponseHeaders) > 0 {
 		r.Use(middleware.CustomHeaders(cfg.Server.CustomResponseHeaders))

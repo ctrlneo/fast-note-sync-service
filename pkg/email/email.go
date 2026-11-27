@@ -31,6 +31,6 @@ func (e *Email) SendMail(to []string, subject, body string) error {
 	m.SetBody("text/html", body)
 
 	dialer := gomail.NewDialer(e.Host, e.Port, e.UserName, e.Password)
-	dialer.TLSConfig = &tls.Config{InsecureSkipVerify: e.IsSSL}
+	dialer.TLSConfig = &tls.Config{ServerName: e.Host, MinVersion: tls.VersionTLS12}
 	return dialer.DialAndSend(m)
 }

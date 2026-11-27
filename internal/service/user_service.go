@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
@@ -16,6 +17,23 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
+
+var (
+	dummyPasswordHashOnce sync.Once
+	dummyPasswordHashVal  string
+)
+
+// getDummyPasswordHash returns a valid bcrypt hash with the same cost as real passwords
+// so failed logins for unknown accounts take comparable CPU time (prevents username enumeration).
+func getDummyPasswordHash() string {
+	dummyPasswordHashOnce.Do(func() {
+		h, err := util.GeneratePasswordHash("dummy-timing-equalization-password")
+		if err == nil {
+			dummyPasswordHashVal = h
+		}
+	})
+	return dummyPasswordHashVal
+}
 
 // UserService defines the user business service interface
 // UserService 定义用户业务服务接口
@@ -62,6 +80,7 @@ type userService struct {
 	tokenService TokenService          // Token service // Token 服务
 	logger       *zap.Logger           // Logger // 日志器
 	config       *ServiceConfig        // Service configuration // 服务配置
+	registerMu   sync.Mutex            // Serializes registration checks to prevent first-user race // 串行化注册检查，防止首次注册并发竞争
 }
 
 // NewUserService creates UserService instance
@@ -97,6 +116,9 @@ func (s *userService) domainToDTO(user *domain.User) *dto.UserDTO {
 // Register user registration
 // Register 用户注册
 func (s *userService) Register(ctx context.Context, params *dto.UserCreateRequest, clientIP string, clientType string, userAgent string) (*dto.UserDTO, error) {
+	s.registerMu.Lock()
+	defer s.registerMu.Unlock()
+
 	// Check if registration is enabled
 	// 检查注册是否启用
 	if !s.IsRegisterEnabled(ctx) {
@@ -309,14 +331,14 @@ func (s *userService) Login(ctx context.Context, params *dto.UserLoginRequest, c
 	if util.IsValidEmail(params.Credentials) {
 		email := strings.ToLower(strings.TrimSpace(params.Credentials))
 		user, err = s.userRepo.GetByEmail(ctx, email)
-		if err != nil {
-			return nil, code.ErrorUserLoginPasswordFailed
-		}
 	} else {
 		user, err = s.userRepo.GetByUsername(ctx, params.Credentials)
-		if err != nil {
-			return nil, code.ErrorUserLoginPasswordFailed
-		}
+	}
+	if err != nil || user == nil {
+		// Run a dummy bcrypt check so response timing does not leak whether the account exists
+		// 执行一次占位 bcrypt 校验，消除账号存在性的响应时间差，防止用户名/邮箱枚举
+		_ = util.CheckPasswordHash(getDummyPasswordHash(), params.Password)
+		return nil, code.ErrorUserLoginPasswordFailed
 	}
 
 	// Validate password
@@ -453,11 +475,11 @@ func (s *userService) IsRegisterEnabled(ctx context.Context) bool {
 		return false
 	}
 
-	// If AdminUID is 0, registration is only allowed if there are no users
-	// 如果 AdminUID 为 0，则仅在没有用户时允许注册
+	// If AdminUID is 0, registration is only allowed if there are no users (fail-closed on DB error)
+	// 如果 AdminUID 为 0，则仅在确认没有任何用户时允许注册（数据库查询失败时默认拒绝）
 	if s.config.User.AdminUID == 0 {
 		uids, err := s.userRepo.GetAllUIDs(ctx)
-		if err == nil && len(uids) > 0 {
+		if err != nil || len(uids) > 0 {
 			return false
 		}
 	}

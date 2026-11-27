@@ -5,16 +5,18 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/pkg/fileurl"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func (p *LocalFS) CheckSave() error {
-
-	savePath := p.getSavePath()
+	savePath, err := p.getSavePath()
+	if err != nil {
+		return err
+	}
 
 	if fileurl.IsExist(savePath) {
 		if err := fileurl.CreatePath(savePath, os.ModePerm); err != nil {
@@ -28,9 +30,8 @@ func (p *LocalFS) CheckSave() error {
 	return nil
 }
 
-func (p *LocalFS) getSavePath() string {
-	fullPath := filepath.Join(p.Config.SavePath, p.Config.CustomPath)
-	return fileurl.PathSuffixCheckAdd(fullPath, string(os.PathSeparator))
+func (p *LocalFS) getSavePath() (string, error) {
+	return util.SafeJoinAllowEmpty(p.Config.SavePath, p.Config.CustomPath)
 }
 
 // SendFile upload file
@@ -42,9 +43,16 @@ func (p *LocalFS) SendFile(fileKey string, file io.Reader, itype string, modTime
 		}
 	}
 
-	dstFileKey := p.getSavePath() + fileKey
+	baseDir, err := p.getSavePath()
+	if err != nil {
+		return "", err
+	}
+	dstFileKey, err := util.SafeJoin(baseDir, fileKey)
+	if err != nil {
+		return "", err
+	}
 
-	err := os.MkdirAll(path.Dir(dstFileKey), os.ModePerm)
+	err = os.MkdirAll(filepath.Dir(dstFileKey), 0o755)
 	if err != nil {
 		return "", err
 	}
@@ -75,9 +83,16 @@ func (p *LocalFS) SendContent(fileKey string, content []byte, modTime time.Time)
 		}
 	}
 
-	dstFileKey := p.getSavePath() + fileKey
+	baseDir, err := p.getSavePath()
+	if err != nil {
+		return "", err
+	}
+	dstFileKey, err := util.SafeJoin(baseDir, fileKey)
+	if err != nil {
+		return "", err
+	}
 
-	err := os.MkdirAll(path.Dir(dstFileKey), os.ModePerm)
+	err = os.MkdirAll(filepath.Dir(dstFileKey), 0o755)
 	if err != nil {
 		return "", err
 	}

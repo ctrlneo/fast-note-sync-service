@@ -19,7 +19,6 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 	api := r.Group("/api")
 	{
 		api.Use(middleware.AppInfoWithConfig(app.Name, appContainer.Version().Version))
-		api.Use(gin.Logger())
 		api.Use(middleware.TraceMiddlewareWithConfig(*cfg.Tracer.Enabled, cfg.Tracer.Header)) // Trace ID middleware
 		// Trace ID 中间件
 		api.Use(middleware.RateLimiter(methodLimiters))
@@ -105,12 +104,9 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 			auth.POST("/share/short_link", shareHandler.CreateShortLink)
 			auth.GET("/shares", shareHandler.List)
 
-			// Admin config interface
-			// 管理员配置接口
-			auth.GET("/admin/upgrade", adminControlHandler.Upgrade)
+			// Admin check interface (boolean status only)
+			// 管理员状态检查接口（仅返回布尔值）
 			auth.GET("/admin/check", adminControlHandler.CheckAdmin)
-			auth.GET("/admin/ws_clients", adminControlHandler.GetWSClients)
-			auth.DELETE("/admin/ws_client/:traceId", adminControlHandler.KickWSClient)
 
 			// Version source latency probe (auth required: triggers real outbound requests)
 			// 版本源延迟探测（需认证：会触发真实的外部网络请求）
@@ -199,6 +195,9 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 				webguiGroup.GET("/admin/config/cloudflare", adminControlHandler.GetCloudflareConfig)
 				webguiGroup.POST("/admin/config/cloudflare", adminControlHandler.UpdateCloudflareConfig)
 				webguiGroup.GET("/admin/systeminfo", adminControlHandler.GetSystemInfo)
+				webguiGroup.GET("/admin/upgrade", adminControlHandler.Upgrade)
+				webguiGroup.GET("/admin/ws_clients", adminControlHandler.GetWSClients)
+				webguiGroup.DELETE("/admin/ws_client/:traceId", adminControlHandler.KickWSClient)
 				webguiGroup.GET("/admin/restart", adminControlHandler.Restart)
 				webguiGroup.GET("/admin/gc", adminControlHandler.GC)
 				webguiGroup.GET("/admin/cloudflared_tunnel_download", adminControlHandler.CloudflaredTunnelDownload)

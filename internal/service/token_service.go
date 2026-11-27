@@ -233,7 +233,13 @@ func (s *tokenService) Update(ctx context.Context, uid int64, tokenID int64, par
 	if token.IssueType != 2 {
 		// For login tokens, maybe only allow scope update or just deny
 		if params.Scope != "" {
-			return s.tokenRepo.UpdateScope(ctx, tokenID, params.Scope)
+			if err := s.tokenRepo.UpdateScope(ctx, tokenID, params.Scope); err != nil {
+				return err
+			}
+			if s.SyncHandler != nil {
+				s.SyncHandler(uid, tokenID, params.Scope, true)
+			}
+			return nil
 		}
 		return code.ErrorInvalidAuthToken.WithDetails("Only manual tokens can be fully edited")
 	}
@@ -280,9 +286,10 @@ func (s *tokenService) Update(ctx context.Context, uid int64, tokenID int64, par
 		return code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
-	// Trigger sync hook if set
+	// Kick existing connections on token policy update so clients reconnect and reload
+	// updated Vaults, Scope, BoundIP, UserAgent, and expiry restrictions immediately.
 	if s.SyncHandler != nil {
-		s.SyncHandler(uid, tokenID, token.Scope, false)
+		s.SyncHandler(uid, tokenID, token.Scope, true)
 	}
 	return nil
 }
@@ -432,10 +439,8 @@ func (s *tokenService) RotateForLogin(ctx context.Context, uid int64, tokenID in
 }
 
 func (s *tokenService) RecordAccessLog(ctx context.Context, log *domain.AuthTokenLog) error {
-	_ = s.tokenRepo.UpdateLastUsedAt(ctx, log.TokenID)
-
-	// Rate limiting: 30s per TokenID + Protocol
-	// 30秒内相同 Token 和协议的连续请求只记录一次
+	// Rate limiting: 30s per TokenID + Protocol (also throttles UpdateLastUsedAt writes on SQLite)
+	// 30秒内相同 Token 和协议的连续请求只记录一次并节流更新 last_used_at，避免每次请求触发 SQLite 写事务
 	key := fmt.Sprintf("%d_%s", log.TokenID, log.Protocol)
 	if lastTime, ok := s.lastLogMap.Load(key); ok {
 		if time.Since(lastTime.(time.Time)) < 30*time.Second {
@@ -444,6 +449,7 @@ func (s *tokenService) RecordAccessLog(ctx context.Context, log *domain.AuthToke
 	}
 	s.lastLogMap.Store(key, time.Now())
 
+	_ = s.tokenRepo.UpdateLastUsedAt(ctx, log.TokenID)
 	return s.logRepo.Create(ctx, log)
 }
 

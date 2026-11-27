@@ -419,7 +419,7 @@ func (a *App) loadSupportRecords(efs embed.FS) {
 	docsPath := "docs"
 	entries, err := fs.ReadDir(efs, docsPath)
 	if err != nil {
-		a.logger.Warn("Failed to read docs directory from embedded FS", zap.Error(err))
+		a.logger.Debug("Embedded docs directory not present, skipping static support records", zap.Error(err))
 		return
 	}
 

@@ -20,6 +20,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	gitclient "github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	appconfig "github.com/haierkeys/fast-note-sync-service/internal/config"
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
@@ -28,9 +29,20 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
+
+var installSafeGitHTTPOnce sync.Once
+
+func ensureSafeGitHTTPTransport() {
+	installSafeGitHTTPOnce.Do(func() {
+		safeClient := util.NewSafeHTTPClient(60 * time.Second)
+		gitclient.InstallProtocol("http", githttp.NewClient(safeClient))
+		gitclient.InstallProtocol("https", githttp.NewClient(safeClient))
+	})
+}
 
 // errNoChanges indicates that no changes were found after the Git sync check
 // errNoChanges 表示 Git 同步检查后没有发现任何需要提交的变更
@@ -267,6 +279,8 @@ func (s *gitSyncService) DeleteConfig(ctx context.Context, uid int64, id int64) 
 }
 
 func (s *gitSyncService) Validate(ctx context.Context, params *dto.GitSyncValidateRequest) error {
+	ensureSafeGitHTTPTransport()
+
 	// Validate Repository URL security and format
 	// 验证仓库 URL 的安全性和格式
 	if err := validateRepoURL(params.RepoURL); err != nil {
@@ -319,16 +333,27 @@ func (s *gitSyncService) Validate(ctx context.Context, params *dto.GitSyncValida
 	return nil
 }
 
-// validateRepoURL validates git repository URL format and protocols to prevent file:// and SSRF
-// validateRepoURL 校验 git 仓库 URL 格式和协议，防止 file:// 及 SSRF 漏洞
+// validateRepoURL validates git repository URL format, protocol, and destination host against SSRF
+// validateRepoURL 校验 git 仓库 URL 格式、协议和目标主机，防止 file:// 及私网/元数据 SSRF 漏洞
 func validateRepoURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return code.ErrorGitSyncValidateFailed.WithDetails("repository URL is empty")
 	}
 
-	// 1. Check if it is scp-like SSH format (e.g., git@github.com:org/repo.git)
-	// 1. 检查是否为 scp-like SSH 格式 (例如 git@github.com:org/repo.git)
+	// 1. Check if it is scp-like SSH format (e.g., git@github.com:org/repo.git) and validate host against SSRF
+	// 1. 检查是否为 scp-like SSH 格式 (例如 git@github.com:org/repo.git)，同时校验主机防 SSRF
 	if strings.Contains(rawURL, "@") && strings.Contains(rawURL, ":") && !strings.Contains(rawURL, "://") {
+		atIdx := strings.Index(rawURL, "@")
+		rest := rawURL[atIdx+1:]
+		colonIdx := strings.Index(rest, ":")
+		if colonIdx <= 0 {
+			return code.ErrorGitSyncValidateFailed.WithDetails("invalid SCP repository URL format")
+		}
+		host := strings.Trim(rest[:colonIdx], "[]")
+		if err := util.ValidateOutboundHost(host); err != nil {
+			return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL: " + err.Error())
+		}
 		return nil
 	}
 
@@ -355,65 +380,31 @@ func validateRepoURL(rawURL string) error {
 		return code.ErrorGitSyncValidateFailed.WithDetails("unsupported git protocol: " + scheme)
 	}
 
-	// 3. For http/https, perform SSRF protection by checking private IP address range
-	// 3. 对于 http/https 协议，检测是否请求了私有 IP 段以进行 SSRF 防护
-	if scheme == "http" || scheme == "https" {
-		host := u.Hostname()
-		if host == "" {
-			return code.ErrorGitSyncValidateFailed.WithDetails("invalid hostname in repository URL")
-		}
-		if isPrivateOrLocalHost(host) {
-			return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL")
-		}
+	// 3. Enforce SSRF host/IP protection for ALL allowed protocols (http/https/ssh/git)
+	// 3. 对所有允许的协议强制执行 SSRF 主机与私网/元数据 IP 校验（DNS 失败默认拒绝）
+	host := u.Hostname()
+	if host == "" {
+		return code.ErrorGitSyncValidateFailed.WithDetails("invalid hostname in repository URL")
+	}
+	if err := util.ValidateOutboundHost(host); err != nil {
+		return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL: " + err.Error())
 	}
 
 	return nil
 }
 
-// isPrivateOrLocalHost checks if hostname resolves to loopback or private ranges
-// isPrivateOrLocalHost 检查主机名是否解析为回环或私有 IP 网段
+// isPrivateOrLocalHost checks if hostname resolves to loopback, private, or metadata ranges (fail-closed).
 func isPrivateOrLocalHost(host string) bool {
-	if strings.ToLower(host) == "localhost" {
-		return true
-	}
-
-	if ip := net.ParseIP(host); ip != nil {
-		return isPrivateOrLocalIP(ip)
-	}
-
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return false
-	}
-
-	for _, ip := range ips {
-		if isPrivateOrLocalIP(ip) {
-			return true
-		}
-	}
-	return false
+	return util.ValidateOutboundHost(host) != nil
 }
 
-// isPrivateOrLocalIP checks if net.IP is loopback, link-local, or private
-// isPrivateOrLocalIP 检查 net.IP 是否属于回环、链路本地或私网 IP
+// isPrivateOrLocalIP checks if net.IP is loopback, link-local, metadata, or private.
 func isPrivateOrLocalIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return true
-	}
-
-	if ip4 := ip.To4(); ip4 != nil {
-		return ip4[0] == 10 ||
-			(ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31) ||
-			(ip4[0] == 192 && ip4[1] == 168)
-	}
-
-	if ip6 := ip.To16(); ip6 != nil {
-		return (ip6[0] & 0xfe) == 0xfc
-	}
-	return false
+	return util.IsBlockedSSRFIP(ip)
 }
 
 func (s *gitSyncService) ExecuteSync(ctx context.Context, uid int64, id int64) error {
+	ensureSafeGitHTTPTransport()
 	conf, err := s.repo.GetByID(ctx, id, uid)
 	if err != nil {
 		return code.ErrorDBQuery.WithDetails(err.Error())
@@ -933,7 +924,41 @@ func (s *gitSyncService) mirrorSettingsToWorkspace(ctx context.Context, conf *do
 	return actuallyChanged, nil
 }
 
+// rejectSymlinkAncestorsInRoot inspects every path prefix of relPath inside root via Lstat
+// and rejects any existing symlink component (including intra-repo symlinks pointing into .git).
+func rejectSymlinkAncestorsInRoot(root *os.Root, relPath string) error {
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
+	prefix := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if prefix == "" {
+			prefix = part
+		} else {
+			prefix = prefix + "/" + part
+		}
+		fi, err := root.Lstat(filepath.FromSlash(prefix))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink component not allowed: %s", prefix)
+		}
+	}
+	return nil
+}
+
 func (s *gitSyncService) processSettingsBatch(settings []*domain.Setting, conf *domain.GitSyncConfig, wsPath string) (bool, error) {
+	root, err := os.OpenRoot(wsPath)
+	if err != nil {
+		return false, fmt.Errorf("failed to open workspace root: %w", err)
+	}
+	defer root.Close()
+
 	var actuallyChanged bool
 
 	for _, st := range settings {
@@ -954,36 +979,47 @@ func (s *gitSyncService) processSettingsBatch(settings []*domain.Setting, conf *
 			continue
 		}
 
-		fullPath := filepath.Join(wsPath, st.Path)
+		relPath, err := util.SafeWorkspaceRelPath(st.Path)
+		if err != nil {
+			s.logger.Warn("Skipping setting with unsafe path during git sync", zap.String("path", st.Path), zap.Error(err))
+			continue
+		}
+
+		if err := rejectSymlinkAncestorsInRoot(root, relPath); err != nil {
+			s.logger.Warn("Skipping setting path traversing symlink during git sync", zap.String("path", st.Path), zap.Error(err))
+			continue
+		}
 
 		if st.Action == domain.SettingActionDelete {
-			if _, err := os.Stat(fullPath); err == nil {
-				_ = os.Remove(fullPath)
-				actuallyChanged = true
+			if _, err := root.Lstat(relPath); err == nil {
+				if err := root.Remove(relPath); err == nil {
+					actuallyChanged = true
+				}
 			}
 			continue
 		}
 
-		_ = os.MkdirAll(filepath.Dir(fullPath), 0755)
-
-		// Check if content is different before writing
-		if oldFile, err := os.Open(fullPath); err == nil {
-			defer oldFile.Close()
-			if oldContent, err := io.ReadAll(oldFile); err == nil {
-				if string(oldContent) == st.Content {
-					continue // Skip writing if content is identical
-				}
+		if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+			if err := root.MkdirAll(dir, 0755); err != nil {
+				s.logger.Warn("Skipping setting whose parent directory escapes workspace", zap.String("path", st.Path), zap.Error(err))
+				continue
 			}
 		}
 
-		if err := os.WriteFile(fullPath, []byte(st.Content), 0644); err != nil {
-			return false, fmt.Errorf("failed to write setting to workspace: %w", err)
-		} else {
-			actuallyChanged = true
-			if st.Mtime > 0 {
-				mt := time.UnixMilli(st.Mtime)
-				_ = os.Chtimes(fullPath, mt, mt)
+		// Check if content is different before writing
+		if oldContent, err := root.ReadFile(relPath); err == nil {
+			if string(oldContent) == st.Content {
+				continue // Skip writing if content is identical
 			}
+		}
+
+		if err := root.WriteFile(relPath, []byte(st.Content), 0644); err != nil {
+			return false, fmt.Errorf("failed to write setting to workspace: %w", err)
+		}
+		actuallyChanged = true
+		if st.Mtime > 0 {
+			mt := time.UnixMilli(st.Mtime)
+			_ = root.Chtimes(relPath, mt, mt)
 		}
 	}
 
@@ -991,6 +1027,12 @@ func (s *gitSyncService) processSettingsBatch(settings []*domain.Setting, conf *
 }
 
 func (s *gitSyncService) processNotesBatch(notes []*domain.Note, wsPath string) (bool, error) {
+	root, err := os.OpenRoot(wsPath)
+	if err != nil {
+		return false, fmt.Errorf("failed to open workspace root: %w", err)
+	}
+	defer root.Close()
+
 	var actuallyChanged bool
 
 	for _, n := range notes {
@@ -998,38 +1040,47 @@ func (s *gitSyncService) processNotesBatch(notes []*domain.Note, wsPath string) 
 		if filepath.Ext(targetPath) == "" {
 			targetPath += ".md"
 		}
-		fullPath := filepath.Join(wsPath, targetPath)
+		relPath, err := util.SafeWorkspaceRelPath(targetPath)
+		if err != nil {
+			s.logger.Warn("Skipping note with unsafe path during git sync", zap.String("path", targetPath), zap.Error(err))
+			continue
+		}
+
+		if err := rejectSymlinkAncestorsInRoot(root, relPath); err != nil {
+			s.logger.Warn("Skipping note path traversing symlink during git sync", zap.String("path", targetPath), zap.Error(err))
+			continue
+		}
 
 		if n.Action == domain.NoteActionDelete {
-			if _, err := os.Stat(fullPath); err == nil {
-				_ = os.Remove(fullPath)
-				actuallyChanged = true
+			if _, err := root.Lstat(relPath); err == nil {
+				if err := root.Remove(relPath); err == nil {
+					actuallyChanged = true
+				}
 			}
 			continue
 		}
 
-		_ = os.MkdirAll(filepath.Dir(fullPath), 0755)
-
-		// Check if content is different before writing
-		if oldFile, err := os.Open(fullPath); err == nil {
-			defer oldFile.Close()
-			// For notes, we still compare strings as they are typically small
-			// and this maintains simple logic for .md files.
-			if oldContent, err := io.ReadAll(oldFile); err == nil {
-				if string(oldContent) == n.Content {
-					continue // Skip writing if content is identical
-				}
+		if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+			if err := root.MkdirAll(dir, 0755); err != nil {
+				s.logger.Warn("Skipping note whose parent directory escapes workspace", zap.String("path", targetPath), zap.Error(err))
+				continue
 			}
 		}
 
-		if err := os.WriteFile(fullPath, []byte(n.Content), 0644); err != nil {
-			return false, fmt.Errorf("failed to write note to workspace: %w", err)
-		} else {
-			actuallyChanged = true
-			if n.Mtime > 0 {
-				mt := time.UnixMilli(n.Mtime)
-				_ = os.Chtimes(fullPath, mt, mt)
+		// Check if content is different before writing
+		if oldContent, err := root.ReadFile(relPath); err == nil {
+			if string(oldContent) == n.Content {
+				continue // Skip writing if content is identical
 			}
+		}
+
+		if err := root.WriteFile(relPath, []byte(n.Content), 0644); err != nil {
+			return false, fmt.Errorf("failed to write note to workspace: %w", err)
+		}
+		actuallyChanged = true
+		if n.Mtime > 0 {
+			mt := time.UnixMilli(n.Mtime)
+			_ = root.Chtimes(relPath, mt, mt)
 		}
 	}
 
@@ -1037,20 +1088,41 @@ func (s *gitSyncService) processNotesBatch(notes []*domain.Note, wsPath string) 
 }
 
 func (s *gitSyncService) processFilesBatch(files []*domain.File, conf *domain.GitSyncConfig, wsPath string) (bool, error) {
+	root, err := os.OpenRoot(wsPath)
+	if err != nil {
+		return false, fmt.Errorf("failed to open workspace root: %w", err)
+	}
+	defer root.Close()
+
 	var actuallyChanged bool
 
 	for _, f := range files {
-		fullPath := filepath.Join(wsPath, f.Path)
+		relPath, err := util.SafeWorkspaceRelPath(f.Path)
+		if err != nil {
+			s.logger.Warn("Skipping file with unsafe path during git sync", zap.String("path", f.Path), zap.Error(err))
+			continue
+		}
+
+		if err := rejectSymlinkAncestorsInRoot(root, relPath); err != nil {
+			s.logger.Warn("Skipping file path traversing symlink during git sync", zap.String("path", f.Path), zap.Error(err))
+			continue
+		}
 
 		if f.Action == domain.FileActionDelete {
-			if _, err := os.Stat(fullPath); err == nil {
-				_ = os.Remove(fullPath)
-				actuallyChanged = true
+			if _, err := root.Lstat(relPath); err == nil {
+				if err := root.Remove(relPath); err == nil {
+					actuallyChanged = true
+				}
 			}
 			continue
 		}
 
-		_ = os.MkdirAll(filepath.Dir(fullPath), 0755)
+		if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+			if err := root.MkdirAll(dir, 0755); err != nil {
+				s.logger.Warn("Skipping file whose parent directory escapes workspace", zap.String("path", f.Path), zap.Error(err))
+				continue
+			}
+		}
 
 		// Add physical file existence check to prevent source not existing from causing copyFileIfDifferent error interruption
 		// 增加物理文件存在性检查，防止 src 不存在导致 copyFileIfDifferent 报错中断
@@ -1063,14 +1135,14 @@ func (s *gitSyncService) processFilesBatch(files []*domain.File, conf *domain.Gi
 			continue
 		}
 
-		copyChanged, err := s.copyFileIfDifferent(f.SavePath, fullPath)
+		copyChanged, err := s.copyFileIfDifferentInRoot(f.SavePath, root, relPath)
 		if err != nil {
 			return false, fmt.Errorf("failed to copy attachment to workspace: %w", err)
 		} else if copyChanged {
 			actuallyChanged = true
 			if f.Mtime > 0 {
 				mt := time.UnixMilli(f.Mtime)
-				_ = os.Chtimes(fullPath, mt, mt)
+				_ = root.Chtimes(relPath, mt, mt)
 			}
 		}
 	}
@@ -1078,31 +1150,30 @@ func (s *gitSyncService) processFilesBatch(files []*domain.File, conf *domain.Gi
 	return actuallyChanged, nil
 }
 
-func (s *gitSyncService) copyFileIfDifferent(src, dst string) (bool, error) {
+func (s *gitSyncService) copyFileIfDifferentInRoot(src string, root *os.Root, relDst string) (bool, error) {
 	srcInfo, err := os.Stat(src)
 	if err != nil {
 		return false, err
 	}
 
-	dstInfo, err := os.Stat(dst)
+	dstInfo, err := root.Lstat(relDst)
 	if err == nil {
+		if dstInfo.Mode()&os.ModeSymlink != 0 {
+			return false, fmt.Errorf("refusing to overwrite symlink: %s", relDst)
+		}
 		if srcInfo.Size() == dstInfo.Size() {
-			// Sizes match, we could do deep comparison, but for sync service
-			// relying on size and potentially mtime/hash in DB is safer and faster.
-			// Here we assume if size matches, it's likely same (simplification to avoid full read).
-			// If we really need deep compare, we should use streaming hash.
 			return false, nil
 		}
 	}
 
-	// Streaming copy
+	// Streaming copy strictly confined inside workspace os.Root
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return false, err
 	}
 	defer srcFile.Close()
 
-	dstFile, err := os.Create(dst)
+	dstFile, err := root.Create(relDst)
 	if err != nil {
 		return false, err
 	}

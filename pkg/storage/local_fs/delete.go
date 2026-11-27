@@ -2,13 +2,20 @@ package local_fs
 
 import (
 	"os"
-	"path/filepath"
 
 	"github.com/haierkeys/fast-note-sync-service/pkg/fileurl"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func (p *LocalFS) Delete(fileKey string) error {
-	dstFileKey := filepath.Join(p.getSavePath(), fileKey)
+	baseDir, err := p.getSavePath()
+	if err != nil {
+		return err
+	}
+	dstFileKey, err := util.SafeJoin(baseDir, fileKey)
+	if err != nil {
+		return err
+	}
 	if fileurl.IsExist(dstFileKey) {
 		return os.Remove(dstFileKey)
 	}

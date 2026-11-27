@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/config"
@@ -18,7 +19,6 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/writequeue"
 
 	"github.com/glebarez/sqlite"
-	"github.com/haierkeys/gormTracing"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -35,7 +35,7 @@ import (
 
 type dbEntry struct {
 	db       *gorm.DB
-	lastUsed time.Time
+	lastUsed atomic.Int64 // UnixNano timestamp, safe to update under RLock
 }
 
 // defaultMaxCachedDBConns is the default cap on how many tenant *gorm.DB instances
@@ -266,7 +266,7 @@ func (d *Dao) CleanupConnections(maxIdle time.Duration) {
 	defer d.mu.Unlock()
 	now := time.Now()
 	for k, v := range d.KeyDb {
-		if now.Sub(v.lastUsed) > maxIdle {
+		if now.Sub(time.Unix(0, v.lastUsed.Load())) > maxIdle {
 			delete(d.KeyDb, k)
 			if sqlDB, err := v.db.DB(); err == nil {
 				sqlDB.Close()
@@ -313,7 +313,7 @@ func (d *Dao) GetOrCreateDB(key string) *gorm.DB {
 	// 使用读锁检查是否已存在
 	d.mu.RLock()
 	if entry, ok := d.KeyDb[key]; ok {
-		entry.lastUsed = time.Now()
+		entry.lastUsed.Store(time.Now().UnixNano())
 		d.mu.RUnlock()
 		return entry.db
 	}
@@ -376,7 +376,7 @@ func (d *Dao) GetOrCreateDB(key string) *gorm.DB {
 		if sqlDB, err := dbNew.DB(); err == nil {
 			sqlDB.Close()
 		}
-		existingEntry.lastUsed = time.Now()
+		existingEntry.lastUsed.Store(time.Now().UnixNano())
 		return existingEntry.db
 	}
 
@@ -401,12 +401,13 @@ func (d *Dao) GetOrCreateDB(key string) *gorm.DB {
 		var oldestKey string
 		var oldestTime time.Time
 		for k, v := range d.KeyDb {
-			if now.Sub(v.lastUsed) < minIdle {
+			lu := time.Unix(0, v.lastUsed.Load())
+			if now.Sub(lu) < minIdle {
 				continue
 			}
-			if oldestKey == "" || v.lastUsed.Before(oldestTime) {
+			if oldestKey == "" || lu.Before(oldestTime) {
 				oldestKey = k
-				oldestTime = v.lastUsed
+				oldestTime = lu
 			}
 		}
 		if oldestKey != "" {
@@ -424,10 +425,11 @@ func (d *Dao) GetOrCreateDB(key string) *gorm.DB {
 		}
 	}
 
-	d.KeyDb[key] = &dbEntry{
-		db:       dbNew,
-		lastUsed: time.Now(),
+	newEntry := &dbEntry{
+		db: dbNew,
 	}
+	newEntry.lastUsed.Store(time.Now().UnixNano())
+	d.KeyDb[key] = newEntry
 
 	return dbNew
 }
@@ -479,15 +481,19 @@ func NewEngine(c config.DatabaseConfig, zapLogger *zap.Logger) (*gorm.DB, error)
 	}
 
 	// 设置连接池参数（带默认值）
-	// MaxIdleConns: nil（未配置）才用默认 10，yaml 显式 0 透传给 database/sql
+	// SQLite 按单文件分库，默认保守连接池（2 idle / 16 open）以降低内存和文件句柄占用；MySQL/Postgres 保持 10 / 100
+	// yaml 显式配置时以配置值为准（包括显式 0）
 	maxIdleConns := 10
+	maxOpenConns := 100
+	if c.Type == "sqlite" {
+		maxIdleConns = 2
+		maxOpenConns = 16
+	}
 	if c.MaxIdleConns != nil {
 		maxIdleConns = *c.MaxIdleConns
 	}
 	sqlDB.SetMaxIdleConns(maxIdleConns)
 
-	// MaxOpenConns: nil（未配置）才用默认 100，yaml 显式 0 透传给 database/sql
-	maxOpenConns := 100
 	if c.MaxOpenConns != nil {
 		maxOpenConns = *c.MaxOpenConns
 	}
@@ -510,8 +516,6 @@ func NewEngine(c config.DatabaseConfig, zapLogger *zap.Logger) (*gorm.DB, error)
 		}
 	}
 	sqlDB.SetConnMaxIdleTime(connMaxIdleTime)
-
-	_ = db.Use(&gormTracing.OpentracingPlugin{})
 
 	return db, nil
 

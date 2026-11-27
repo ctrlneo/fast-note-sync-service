@@ -112,7 +112,7 @@ app:
   pipeline-window-down: 4
   # Worker Pool 最大工作协程数
   # Worker Pool maximum number of worker goroutines
-  worker-pool-max-workers: 100
+  worker-pool-max-workers: 16
   # Worker Pool 任务队列大小
   # Worker Pool task queue capacity
   worker-pool-queue-size: 1000
@@ -125,12 +125,12 @@ app:
   # 写入队列空闲清理时长
   # Idle cleanup duration for write queue
   write-queue-idle-time: "10m"
-  # WebSocket 读取最大负载大小。例如: 128MB
-  # WebSocket maximum read payload size. e.g., 128MB
-  ws-read-max-payload-size: "128MB"
-  # WebSocket 写入最大负载大小。例如: 128MB
-  # WebSocket maximum write payload size. e.g., 128MB
-  ws-write-max-payload-size: "128MB"
+  # WebSocket 读取最大负载大小。例如: 32MB
+  # WebSocket maximum read payload size. e.g., 32MB
+  ws-read-max-payload-size: "32MB"
+  # WebSocket 写入最大负载大小。例如: 32MB
+  # WebSocket maximum write payload size. e.g., 32MB
+  ws-write-max-payload-size: "32MB"
   # 是否开启 WebSocket 并行处理
   # Whether to enable WebSocket parallel processing
   ws-parallel-enabled: true
@@ -156,6 +156,12 @@ app:
   # 数据拉取源设置: auto(自动检测) | github | cnb
   # Data pull source setting: auto(detect) | github | cnb
   pull-source: auto
+  # 是否启用后台周期性版本更新检查（默认关闭，减少无关外联）
+  # Whether to enable periodic upstream version check (default false)
+  check-version-enabled: false
+  # 是否启用后台周期性打赏记录拉取（默认关闭，减少无关外联）
+  # Whether to enable periodic support/sponsor list fetch (default false)
+  update-support-enabled: false
 
   # 是否启用 Bleve 全文搜索。
   # true (默认): 启用 Bleve 全文搜索，支持 searchMode=content 检索。
@@ -235,10 +241,10 @@ database:
   parse-time: true
   # 数据库连接池最大打开连接数
   # Maximum number of open connections in the pool
-  max-open-conns: 100
+  max-open-conns: 16
   # 数据库连接池最大空闲连接数
   # Maximum number of idle connections in the pool
-  max-idle-conns: 10
+  max-idle-conns: 2
   # 连接最大可重用时长
   # Maximum duration a connection can be reused
   conn-max-lifetime: "30m"
@@ -296,10 +302,10 @@ user-database:
   parse-time: true
   # 数据库连接池最大打开连接数
   # Maximum number of open connections in the pool
-  max-open-conns: 100
+  max-open-conns: 16
   # 数据库连接池最大空闲连接数
   # Maximum number of idle connections in the pool
-  max-idle-conns: 10
+  max-idle-conns: 2
   # 连接最大可重用时长
   # Maximum duration a connection can be reused
   conn-max-lifetime: "30m"
@@ -325,11 +331,11 @@ log:
   production: true
 
 user:
-  # 是否开启用户注册功能
+  # 是否开启用户注册功能（默认关闭，完成首个管理员创建或由管理员显式开启）
   # Whether to enable user registration
-  register-is-enable: true
-  # 管理员 UID。0 表示任何用户都不能作为超级管理员或是未指定。
-  # Administrator UID. 0 means no user is designated or restricted.
+  register-is-enable: false
+  # 管理员 UID。必须设为大于 0 的具体 UID（例如 1），0 表示禁止任何用户进入管理员接口。
+  # Administrator UID. Must be > 0 (e.g. 1); 0 disables all admin access.
   admin-uid: 0
 
 tracer:
@@ -359,9 +365,9 @@ storage:
     # 是否启用本地文件系统存储
     # Whether to enable local file system storage
     is-enable: false
-    # 是否启用 HTTP 文件服务 (用于提供文件的 HTTP 直接访问)
-    # Whether to enable HTTP file server for direct access
-    httpfs-is-enable: true
+    # 是否启用 HTTP 文件服务 (用于提供文件的 HTTP 直接访问，默认关闭以免匿名暴露)
+    # Whether to enable HTTP file server for direct access (default false)
+    httpfs-is-enable: false
     # 文件保存路径
     # Directory path for saved files
     save-path: "storage/uploads"
@@ -395,9 +401,9 @@ git:
   email: "fns@email.com"
 
 webgui:
-  # Web 界面字体设置。留空使用默认，"local" 使用本地字体，或填入字体链接。
-  # Web GUI font settings. Leave blank for default, "local" for local fonts, or a font URL.
-  font-set: "local"
+  # Web 界面字体设置。留空使用系统字体，"local" 使用本地样式，或填入字体链接。
+  # Web GUI font settings. Leave blank for system default, "local" for local stylesheet, or a font URL.
+  font-set: ""
 
 
 

@@ -199,7 +199,8 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 	// 分批协议快速路径：totalBatches <= 1 时直接执行，无需缓存归集
 	// Fast path: totalBatches <= 1 means single batch, skip cache accumulation
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "setting", params.TotalBatches)
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "setting", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -251,7 +252,7 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 
 		// 全部批次到达：从缓存中提取数据，清理缓存，执行差量比对
 		// All batches received: extract from cache, delete cache, run differential sync
-		syncBatchDelete(params.Context, "setting")
+		syncBatchDelete(batchCtx, "setting")
 		allSettings := make([]dto.SettingSyncCheckRequest, 0, len(entry.Items))
 		for _, item := range entry.Items {
 			allSettings = append(allSettings, item.(dto.SettingSyncCheckRequest))
@@ -361,7 +362,7 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 						Path: setting.Path,
 					},
 				).WithVault(params.Vault), true, SettingSyncDelete)
-			} else {
+			} else if hasWritePermission {
 				h.App.Logger().Debug("websocket_router.setting.SettingSync.SettingService.Get check failed (not found or already deleted), broadcasting delete anyway",
 					zap.String(logger.FieldTraceID, c.TraceID),
 					zap.String("pathHash", delSetting.PathHash))
@@ -604,7 +605,7 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 			PageSize:     pageSize,
 			Window:       window,
 		}
-		syncDownloadStore(params.Context, "setting", entry)
+		syncDownloadStoreForClient(c, params.Context, "setting", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 }
@@ -619,7 +620,7 @@ func (h *SettingWSHandler) SettingSyncPageAck(c *pkgapp.WebsocketClient, msg *pk
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "setting")
+	entry, ok := syncDownloadGetForClient(c, params.Context, "setting")
 	if !ok {
 		h.App.Logger().Warn("SettingSyncPageAck: sync download entry not found",
 			zap.String(logger.FieldTraceID, c.TraceID),

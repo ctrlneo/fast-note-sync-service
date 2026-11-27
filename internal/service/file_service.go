@@ -238,6 +238,9 @@ func (s *fileService) UpdateCheck(ctx context.Context, uid int64, params *dto.Fi
 // UpdateOrCreate creates or modifies a file
 // UpdateOrCreate 创建或修改文件
 func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto.FileUpdateRequest, mtimeCheck bool) (bool, *dto.FileDTO, error) {
+	if !util.ValidateRelativePath(params.Path) {
+		return false, nil, code.ErrorInvalidParams.WithDetails("invalid file path")
+	}
 	// Use VaultService.MustGetID to retrieve VaultID
 	// Use VaultService.MustGetID to retrieve VaultID
 	// 使用 VaultService.MustGetID 获取 VaultID
@@ -804,12 +807,18 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 	}
 
 	newPath := strings.Trim(params.Path, "/")
+	if !util.ValidateRelativePath(newPath) {
+		return nil, nil, code.ErrorInvalidParams.WithDetails("invalid file path")
+	}
 	newPathHash := params.PathHash
 	if newPathHash == "" {
 		newPathHash = util.EncodeHash32(newPath)
 	}
 
 	oldPath := strings.Trim(params.OldPath, "/")
+	if oldPath != "" && !util.ValidateRelativePath(oldPath) {
+		return nil, nil, code.ErrorInvalidParams.WithDetails("invalid old file path")
+	}
 	oldPathHash := params.OldPathHash
 	if oldPathHash == "" {
 		oldPathHash = util.EncodeHash32(oldPath)

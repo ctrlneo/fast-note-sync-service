@@ -108,6 +108,11 @@ func (m *MockShareService) GetActiveNotePathsByVault(ctx context.Context, uid in
 	return nil, args.Error(1)
 }
 
+func (m *MockShareService) GetShareResourceMeta(ctx context.Context, uid int64, shareID int64) (string, string, error) {
+	args := m.Called(ctx, uid, shareID)
+	return args.String(0), args.String(1), args.Error(2)
+}
+
 func (m *MockShareService) Shutdown(ctx context.Context) error {
 	args := m.Called(ctx)
 	return args.Error(0)

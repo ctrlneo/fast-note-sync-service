@@ -3,9 +3,12 @@ package aliyun_oss
 import (
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func cacheKey(conf *Config) string {
@@ -26,13 +29,27 @@ type OSS struct {
 	Config *Config
 }
 
-var clients = make(map[string]*OSS)
+var (
+	clientsMu sync.RWMutex
+	clients   = make(map[string]*OSS)
+)
+
+const maxCachedClients = 128
 
 func NewClient(conf *Config) (*OSS, error) {
-	key := cacheKey(conf)
-	if clients[key] != nil {
-		return clients[key], nil
+	if conf.Endpoint != "" {
+		if err := util.ValidateOutboundURL(conf.Endpoint, []string{"http", "https"}); err != nil {
+			return nil, err
+		}
 	}
+
+	key := cacheKey(conf)
+	clientsMu.RLock()
+	if existing, ok := clients[key]; ok {
+		clientsMu.RUnlock()
+		return existing, nil
+	}
+	clientsMu.RUnlock()
 
 	region := conf.Region
 	if region == "" && conf.Endpoint != "" {
@@ -41,7 +58,8 @@ func NewClient(conf *Config) (*OSS, error) {
 
 	cfg := oss.LoadDefaultConfig().
 		WithCredentialsProvider(credentials.NewStaticCredentialsProvider(conf.AccessKeyID, conf.AccessKeySecret)).
-		WithRegion(region)
+		WithRegion(region).
+		WithHttpClient(util.NewSafeHTTPClient(60 * time.Second))
 
 	if conf.Endpoint != "" {
 		cfg.WithEndpoint(conf.Endpoint)
@@ -49,11 +67,18 @@ func NewClient(conf *Config) (*OSS, error) {
 
 	ossClient := oss.NewClient(cfg)
 
-	clients[key] = &OSS{
+	c := &OSS{
 		Client: ossClient,
 		Config: conf,
 	}
-	return clients[key], nil
+
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if len(clients) >= maxCachedClients {
+		clear(clients)
+	}
+	clients[key] = c
+	return c, nil
 }
 
 func extractRegionFromEndpoint(endpoint string) string {

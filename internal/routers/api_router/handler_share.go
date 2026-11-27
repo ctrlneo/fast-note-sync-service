@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/routers/websocket_router"
@@ -14,8 +15,10 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	"github.com/haierkeys/fast-note-sync-service/internal/middleware"
+	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
 )
 
@@ -57,6 +60,18 @@ func (h *ShareHandler) Create(c *gin.Context) {
 
 	uid := pkgapp.GetUID(c)
 	ctx := c.Request.Context()
+
+	resType := "file"
+	if strings.HasSuffix(strings.ToLower(params.Path), ".md") {
+		resType = "note"
+	}
+	if !h.hasShareResourcePerm(c, resType, true) {
+		response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied: " + params.Path))
+		return
+	}
+	if resType == "note" && !h.hasShareResourcePerm(c, "file", false) {
+		ctx = service.WithAllowSharedNoteFiles(ctx, false)
+	}
 
 	// Call service layer to generate Token (automatically identify type and resolve associated resources)
 	// 调用服务层生成 Token (自动识别类型及解析关联资源)
@@ -175,7 +190,7 @@ func (h *ShareHandler) FileGet(c *gin.Context) {
 	if contentType != "" {
 		c.Header("Content-Type", contentType)
 	}
-	c.Header("Cache-Control", "public, s-maxage=31536000, max-age=31536000, must-revalidate")
+	c.Header("Cache-Control", "private, no-cache, must-revalidate")
 	if etag != "" {
 		c.Header("ETag", etag)
 	}
@@ -210,6 +225,11 @@ func (h *ShareHandler) Query(c *gin.Context) {
 		} else {
 			response.ToResponse(code.Failed.WithDetails(err.Error()))
 		}
+		return
+	}
+
+	if !h.hasShareResourcesPerm(c, share.ResType, share.Resources, false) {
+		response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied"))
 		return
 	}
 
@@ -264,10 +284,47 @@ func (h *ShareHandler) Cancel(c *gin.Context) {
 	uid := pkgapp.GetUID(c)
 	ctx := c.Request.Context()
 
+	scopeStr := h.contextScope(c)
+	vaultsStr := h.contextVaults(c)
+	broadcastVault := params.Vault
+
 	var err error
 	if params.ID > 0 {
+		if vaultsStr != "" || scopeStr != "" {
+			vaultName, resType, vErr := h.App.ShareService.GetShareResourceMeta(ctx, uid, params.ID)
+			if vErr != nil {
+				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied"))
+				return
+			}
+			if vaultsStr != "" && (vaultName == "" || !util.VerifyVaultAccess(vaultsStr, vaultName)) {
+				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted"))
+				return
+			}
+			if scopeStr != "" && !h.hasShareResourcePerm(c, resType, true) {
+				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied"))
+				return
+			}
+			if vaultName != "" {
+				broadcastVault = vaultName
+			}
+		}
 		err = h.App.ShareService.StopShare(ctx, uid, params.ID)
 	} else if params.Vault != "" && params.PathHash != "" {
+		if scopeStr != "" {
+			share, sErr := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
+			if sErr != nil {
+				if cObj, ok := sErr.(*code.Code); ok {
+					response.ToResponse(cObj)
+				} else {
+					response.ToResponse(code.Failed.WithDetails(sErr.Error()))
+				}
+				return
+			}
+			if !h.hasShareResourcePerm(c, share.ResType, true) {
+				response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied"))
+				return
+			}
+		}
 		err = h.App.ShareService.StopShareByPath(ctx, uid, params.Vault, params.PathHash)
 	} else {
 		response.ToResponse(code.ErrorInvalidParams.WithDetails("Either ID or Vault + PathHash must be provided"))
@@ -284,7 +341,7 @@ func (h *ShareHandler) Cancel(c *gin.Context) {
 	}
 
 	response.ToResponse(code.Success)
-	h.WSS.BroadcastToUser(uid, code.Success.WithVault(params.Vault), websocket_router.ShareSyncRefresh)
+	h.WSS.BroadcastToUser(uid, code.Success.WithVault(broadcastVault), websocket_router.ShareSyncRefresh)
 }
 
 // UpdatePassword updates share password and expiration time
@@ -308,6 +365,22 @@ func (h *ShareHandler) UpdatePassword(c *gin.Context) {
 
 	uid := pkgapp.GetUID(c)
 	ctx := c.Request.Context()
+
+	if h.contextScope(c) != "" {
+		share, sErr := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
+		if sErr != nil {
+			if cObj, ok := sErr.(*code.Code); ok {
+				response.ToResponse(cObj)
+			} else {
+				response.ToResponse(code.Failed.WithDetails(sErr.Error()))
+			}
+			return
+		}
+		if !h.hasShareResourcePerm(c, share.ResType, true) {
+			response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied"))
+			return
+		}
+	}
 
 	err := h.App.ShareService.UpdateSharePassword(ctx, uid, params.Vault, params.Path, params.PathHash, params.Password, params.ExpireAt)
 	if err != nil {
@@ -343,6 +416,22 @@ func (h *ShareHandler) CreateShortLink(c *gin.Context) {
 
 	uid := pkgapp.GetUID(c)
 	ctx := c.Request.Context()
+
+	if h.contextScope(c) != "" {
+		share, sErr := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
+		if sErr != nil {
+			if cObj, ok := sErr.(*code.Code); ok {
+				response.ToResponse(cObj)
+			} else {
+				response.ToResponse(code.Failed.WithDetails(sErr.Error()))
+			}
+			return
+		}
+		if !h.hasShareResourcePerm(c, share.ResType, true) || !h.hasShareResourcesPerm(c, share.ResType, share.Resources, false) {
+			response.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Permission denied"))
+			return
+		}
+	}
 
 	// Only compute baseURL when client did not provide the full share URL
 	baseURL := ""
@@ -395,6 +484,34 @@ func (h *ShareHandler) List(c *gin.Context) {
 	}
 
 	baseUrl := h.getShareBaseUrl(c)
+	vaultsStr := h.contextVaults(c)
+	scopeStr := h.contextScope(c)
+	if vaultsStr != "" || scopeStr != "" {
+		filtered := make([]*dto.ShareListItem, 0, len(items))
+		for _, item := range items {
+			if vaultsStr != "" && (item.VaultName == "" || !util.VerifyVaultAccess(vaultsStr, item.VaultName)) {
+				continue
+			}
+			if scopeStr != "" {
+				resType := item.ResType
+				if resType == "" {
+					if len(item.Resources["note"]) > 0 {
+						resType = "note"
+					} else if len(item.Resources["file"]) > 0 {
+						resType = "file"
+					}
+				}
+				if !h.hasShareResourcesPerm(c, resType, item.Resources, false) {
+					continue
+				}
+			}
+			item.BaseUrl = baseUrl
+			filtered = append(filtered, item)
+		}
+		response.ToResponseList(code.Success, filtered, len(filtered))
+		return
+	}
+
 	for i := range items {
 		items[i].BaseUrl = baseUrl
 	}
@@ -443,6 +560,84 @@ func (h *ShareHandler) logError(ctx context.Context, method string, err error) {
 		zap.String("traceId", traceID),
 	)
 }
+func (h *ShareHandler) contextScope(c *gin.Context) string {
+	if s, ok := c.Get("scope"); ok {
+		if str, ok := s.(string); ok {
+			return str
+		}
+	}
+	return ""
+}
+
+func (h *ShareHandler) contextVaults(c *gin.Context) string {
+	if v, ok := c.Get("vaults"); ok {
+		if str, ok := v.(string); ok {
+			return str
+		}
+	}
+	return ""
+}
+
+func (h *ShareHandler) hasShareResourcePerm(c *gin.Context, resType string, isWrite bool) bool {
+	scopeStr := h.contextScope(c)
+	if scopeStr == "" {
+		return true
+	}
+	var fn string
+	switch resType {
+	case "note":
+		if isWrite {
+			fn = "note_w"
+		} else {
+			fn = "note_r"
+		}
+	case "file":
+		if isWrite {
+			fn = "file_w"
+		} else {
+			fn = "file_r"
+		}
+	default:
+		return false
+	}
+	reqClient := ""
+	if rc, ok := c.Get("req_client_type"); ok {
+		reqClient, _ = rc.(string)
+	}
+	if reqClient == "" {
+		reqClient = c.GetHeader("x-client")
+	}
+	if reqClient == "" {
+		reqClient = c.Query("client")
+	}
+	return pkgapp.VerifyPermissions(scopeStr, "rest", reqClient, fn)
+}
+
+// hasShareResourcesPerm verifies permission for both primaryType and every resource type
+// actually included in the share's authorized resources map (e.g. mixed note+file shares).
+func (h *ShareHandler) hasShareResourcesPerm(c *gin.Context, primaryType string, resources map[string][]string, isWrite bool) bool {
+	if h.contextScope(c) == "" {
+		return true
+	}
+	checkedAny := false
+	if primaryType != "" {
+		checkedAny = true
+		if !h.hasShareResourcePerm(c, primaryType, isWrite) {
+			return false
+		}
+	}
+	for resType, ids := range resources {
+		if len(ids) == 0 {
+			continue
+		}
+		checkedAny = true
+		if !h.hasShareResourcePerm(c, resType, isWrite) {
+			return false
+		}
+	}
+	return checkedAny
+}
+
 func (h *ShareHandler) getShareBaseUrl(c *gin.Context) string {
 	cfg := h.App.Config().Server
 	if cfg.WebGuiPort != "" && cfg.SharePort != "" {

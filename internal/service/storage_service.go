@@ -13,8 +13,37 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/storage"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"gorm.io/gorm"
 )
+
+func validateStorageRequestSafety(req *dto.StoragePostRequest) error {
+	if req == nil {
+		return code.ErrorInvalidParams
+	}
+	if req.CustomPath != "" {
+		trimmed := req.CustomPath
+		for len(trimmed) > 0 && trimmed[0] == '/' {
+			trimmed = trimmed[1:]
+		}
+		if trimmed != "" && !util.ValidateRelativePath(trimmed) {
+			return code.ErrorInvalidParams.WithDetails("invalid customPath")
+		}
+	}
+	switch storage.Type(req.Type) {
+	case storage.WebDAV, storage.MinIO:
+		if err := util.ValidateOutboundURL(req.Endpoint, []string{"http", "https"}); err != nil {
+			return code.ErrorStorageValidateFailed.WithDetails("endpoint blocked by SSRF protection: " + err.Error())
+		}
+	case storage.OSS:
+		if req.Endpoint != "" {
+			if err := util.ValidateOutboundURL(req.Endpoint, []string{"http", "https"}); err != nil {
+				return code.ErrorStorageValidateFailed.WithDetails("endpoint blocked by SSRF protection: " + err.Error())
+			}
+		}
+	}
+	return nil
+}
 
 // StorageService defines the business service interface for Storage
 // StorageService 定义存储业务服务接口
@@ -131,6 +160,9 @@ func (s *storageService) CreateOrUpdate(ctx context.Context, uid int64, id int64
 	if !s.isStorageTypeEnabled(typeName) {
 		return nil, code.ErrorStorageTypeDisabled
 	}
+	if err := validateStorageRequestSafety(req); err != nil {
+		return nil, err
+	}
 
 	storage := s.postRequestToDomain(req)
 	storage.UID = uid
@@ -236,6 +268,9 @@ func (s *storageService) isStorageTypeEnabled(t string) bool {
 func (s *storageService) Validate(ctx context.Context, req *dto.StoragePostRequest) error {
 	if !s.isStorageTypeEnabled(req.Type) {
 		return code.ErrorStorageTypeDisabled
+	}
+	if err := validateStorageRequestSafety(req); err != nil {
+		return err
 	}
 
 	sConfig := &storage.Config{

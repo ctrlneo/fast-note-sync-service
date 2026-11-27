@@ -1,15 +1,15 @@
 package cloudflare_r2
 
 import (
-	"context"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/pkg/errors"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func validateAccountID(accountID string) error {
@@ -42,7 +42,12 @@ type R2 struct {
 	Config          *Config
 }
 
-var clients = make(map[string]*R2)
+var (
+	clientsMu sync.RWMutex
+	clients   = make(map[string]*R2)
+)
+
+const maxCachedClients = 128
 
 func NewClient(conf *Config) (*R2, error) {
 	var accountId = conf.AccountID
@@ -54,27 +59,34 @@ func NewClient(conf *Config) (*R2, error) {
 	}
 
 	key := cacheKey(conf)
-	if clients[key] != nil {
-		return clients[key], nil
+	clientsMu.RLock()
+	if existing, ok := clients[key]; ok {
+		clientsMu.RUnlock()
+		return existing, nil
 	}
+	clientsMu.RUnlock()
 
-	cfg, err := config.LoadDefaultConfig(context.TODO(),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyId, accessKeySecret, "")),
-		config.WithRegion("auto"),
-	)
-	if err != nil {
-
-		return nil, errors.Wrap(err, "cloudflare_r2")
+	cfg := aws.Config{
+		Region:      "auto",
+		Credentials: credentials.NewStaticCredentialsProvider(accessKeyId, accessKeySecret, ""),
+		HTTPClient:  util.NewSafeHTTPClient(60 * time.Second),
 	}
 
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.BaseEndpoint = aws.String(fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountId))
 	})
 
-	clients[key] = &R2{
+	c := &R2{
 		S3Client:        client,
 		TransferManager: transfermanager.New(client),
 		Config:          conf,
 	}
-	return clients[key], nil
+
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if len(clients) >= maxCachedClients {
+		clear(clients)
+	}
+	clients[key] = c
+	return c, nil
 }

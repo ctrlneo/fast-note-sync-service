@@ -2,6 +2,7 @@ package api_router
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -82,6 +83,12 @@ func (h *OIDCHandler) Config(c *gin.Context) {
 	}))
 }
 
+const oidcStateCookieName = "fns_oidc_state"
+
+func isSecureRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
 func (h *OIDCHandler) Start(c *gin.Context) {
 	response := pkgapp.NewResponse(c)
 	cfg := h.App.Config().OIDC
@@ -112,11 +119,22 @@ func (h *OIDCHandler) Start(c *gin.Context) {
 		CreatedAt:    time.Now(),
 	}
 	h.stateStore.Save(state)
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcStateCookieName, state.State, 300, "/api/user/auth/oidc", "", isSecureRequest(c), true)
 	c.Redirect(http.StatusFound, provider.AuthCodeURL(state.State, state.Nonce, state.CodeVerifier))
 }
 
 func (h *OIDCHandler) Callback(c *gin.Context) {
 	stateValue := c.Query("state")
+	cookieState, cookieErr := c.Cookie(oidcStateCookieName)
+	// Always clear the one-time OIDC state cookie on callback
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(oidcStateCookieName, "", -1, "/api/user/auth/oidc", "", isSecureRequest(c), true)
+	if cookieErr != nil || stateValue == "" || subtle.ConstantTimeCompare([]byte(cookieState), []byte(stateValue)) != 1 {
+		c.Data(http.StatusBadRequest, "text/html; charset=utf-8", []byte(renderOIDCCallbackErrorHTML("OIDC state cookie is missing or mismatched")))
+		return
+	}
+
 	state, ok := h.stateStore.Consume(stateValue)
 	if !ok {
 		c.Data(http.StatusBadRequest, "text/html; charset=utf-8", []byte(renderOIDCCallbackErrorHTML("OIDC state is invalid or expired")))
@@ -206,11 +224,16 @@ func oidcStartURL(providerID string) string {
 
 func normalizeOIDCRedirect(value string) string {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.HasPrefix(value, "//") || strings.Contains(value, "://") {
+	if value == "" || !strings.HasPrefix(value, "/") {
 		return "/"
 	}
-	if !strings.HasPrefix(value, "/") {
+	if strings.HasPrefix(value, "//") || strings.Contains(value, "://") || strings.Contains(value, "\\") {
 		return "/"
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || r == '<' || r == '>' || r == '"' || r == '\'' {
+			return "/"
+		}
 	}
 	return value
 }
@@ -226,6 +249,7 @@ func renderOIDCCallbackSuccessHTML(user *dto.UserDTO, redirectTo string) string 
 		"user":     "true",
 	}
 	raw, _ := json.Marshal(payload)
+	safeRedirect, _ := json.Marshal(normalizeOIDCRedirect(redirectTo))
 	return fmt.Sprintf(`<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>OIDC Login</title></head>
@@ -235,10 +259,10 @@ const auth = %s;
 for (const [key, value] of Object.entries(auth)) {
   if (value !== undefined && value !== null) localStorage.setItem(key, String(value));
 }
-window.location.replace(%q);
+window.location.replace(%s);
 </script>
 </body>
-</html>`, raw, normalizeOIDCRedirect(redirectTo))
+</html>`, raw, safeRedirect)
 }
 
 func renderOIDCCallbackErrorHTML(message string) string {

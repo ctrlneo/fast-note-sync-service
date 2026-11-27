@@ -659,12 +659,15 @@ func (s *backupService) getVaultName(ctx context.Context, vaultID, uid int64) st
 // 3. 上传到配置的所有存储目标
 func (s *backupService) runArchive(ctx context.Context, config *domain.BackupConfig, tempDir string, startTime time.Time, lastRun time.Time) (int64, int64, error) {
 	uid := config.UID
-	vaultName := s.getVaultName(ctx, config.VaultID, uid)
-	zipName := fmt.Sprintf("backup_%s_%d_%s_%s.zip", config.Type, uid, vaultName, startTime.Format("20060102_150405"))
+	vaultName := util.SanitizePathComponent(s.getVaultName(ctx, config.VaultID, uid))
+	zipName := fmt.Sprintf("backup_%s_%d_%s_%s.zip", util.SanitizePathComponent(config.Type), uid, vaultName, startTime.Format("20060102_150405"))
 	if err := os.MkdirAll(s.backupStagingDir(), 0o755); err != nil {
 		return 0, 0, err
 	}
-	zipPath := filepath.Join(s.backupStagingDir(), zipName)
+	zipPath, err := util.SafeJoin(s.backupStagingDir(), zipName)
+	if err != nil {
+		return 0, 0, err
+	}
 
 	defer os.Remove(zipPath)
 
@@ -879,7 +882,13 @@ func (s *backupService) exportArchiveFiles(ctx context.Context, uid, vaultID int
 			return nil
 		}
 
-		destPath := filepath.Join(targetDir, path)
+		destPath, err := util.SafeJoin(targetDir, path)
+		if err != nil {
+			s.logger.Warn("Skipping unsafe path during backup archive export",
+				zap.String("path", path),
+				zap.Error(err))
+			return nil
+		}
 		if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 			return err
 		}

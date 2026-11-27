@@ -30,13 +30,39 @@ func NewStateStore(ttl time.Duration) *StateStore {
 	}
 }
 
+const maxOIDCStates = 1024
+
 func (s *StateStore) Save(state State) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	now := time.Now()
 	if state.CreatedAt.IsZero() {
-		state.CreatedAt = time.Now()
+		state.CreatedAt = now
 	}
+
+	// Sweep expired entries to keep memory bounded under repeated /oidc/start requests
+	// 清理过期条目，防止重复发起 /oidc/start 导致内存无限增长
+	for k, existing := range s.states {
+		if now.Sub(existing.CreatedAt) > s.ttl {
+			delete(s.states, k)
+		}
+	}
+
+	if len(s.states) >= maxOIDCStates {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, existing := range s.states {
+			if oldestKey == "" || existing.CreatedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = existing.CreatedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.states, oldestKey)
+		}
+	}
+
 	s.states[state.State] = state
 }
 

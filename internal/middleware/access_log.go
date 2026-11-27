@@ -49,6 +49,10 @@ func sanitizeQuery(rawQuery string) string {
 		"password":     true,
 		"access_token": true,
 		"share-token":  true,
+		"share_token":  true,
+		"sharetoken":   true,
+		"secret":       true,
+		"code":         true,
 	}
 	changed := false
 	for k := range values {

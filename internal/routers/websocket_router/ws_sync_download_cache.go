@@ -2,6 +2,7 @@ package websocket_router
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -9,14 +10,17 @@ import (
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/haierkeys/fast-note-sync-service/pkg/workerpool"
 	"go.uber.org/zap"
 )
 
 // syncDownloadEntry 单个类型的分页下载缓存条目
-// key 格式："{context}_{type}"，例如 "uuid-xxx_note"、"uuid-xxx_file"
+// key 格式："{uid}:{traceID}:{context}_{type}"
 type syncDownloadEntry struct {
 	mu           sync.Mutex            // 互斥锁保护并发读取与翻页
+	OwnerUID     int64                 // 所属用户 UID（隔离校验）
+	CacheKey     string                // 缓存键（包含 UID/TraceID 隔离）
 	Context      string                // 同步上下文
 	TypeName     string                // 同步类型 "note" | "file" | "setting" | "folder"
 	Vault        string                // 仓库名称
@@ -69,13 +73,61 @@ func init() {
 			time.Sleep(1 * time.Minute)
 			now := time.Now()
 			syncDownloadCacheMap.Range(func(k, v interface{}) bool {
-				if now.Sub(v.(*syncDownloadEntry).UpdatedAt) > syncDownloadCacheTTL {
+				entry := v.(*syncDownloadEntry)
+				entry.mu.Lock()
+				expired := now.Sub(entry.UpdatedAt) > syncDownloadCacheTTL
+				entry.mu.Unlock()
+				if expired {
 					syncDownloadCacheMap.Delete(k)
 				}
 				return true
 			})
 		}
 	}()
+}
+
+func syncDownloadKeyForClient(c *pkgapp.WebsocketClient, context, typeName string) string {
+	var uid int64
+	var traceID string
+	if c != nil {
+		traceID = c.TraceID
+		if c.User != nil {
+			uid = c.User.UID
+		}
+	}
+	return fmt.Sprintf("u:%d|t:%s|c:%s_%s", uid, traceID, context, typeName)
+}
+
+func syncDownloadGetForClient(c *pkgapp.WebsocketClient, context, typeName string) (*syncDownloadEntry, bool) {
+	if c == nil || c.User == nil || c.User.UID <= 0 {
+		return nil, false
+	}
+	key := syncDownloadKeyForClient(c, context, typeName)
+	val, ok := syncDownloadCacheMap.Load(key)
+	if !ok {
+		return nil, false
+	}
+	entry := val.(*syncDownloadEntry)
+	if entry.OwnerUID != c.User.UID {
+		return nil, false
+	}
+	if !util.VerifyVaultAccess(c.Vaults, entry.Vault) {
+		return nil, false
+	}
+	return entry, true
+}
+
+func syncDownloadStoreForClient(c *pkgapp.WebsocketClient, context, typeName string, entry *syncDownloadEntry) {
+	if c == nil || c.User == nil || c.User.UID <= 0 {
+		return
+	}
+	key := syncDownloadKeyForClient(c, context, typeName)
+	entry.mu.Lock()
+	entry.OwnerUID = c.User.UID
+	entry.CacheKey = key
+	entry.UpdatedAt = time.Now()
+	entry.mu.Unlock()
+	syncDownloadCacheMap.Store(key, entry)
 }
 
 func syncDownloadGet(context, typeName string) (*syncDownloadEntry, bool) {
@@ -89,7 +141,12 @@ func syncDownloadGet(context, typeName string) (*syncDownloadEntry, bool) {
 
 func syncDownloadStore(context, typeName string, entry *syncDownloadEntry) {
 	key := context + "_" + typeName
+	entry.mu.Lock()
+	if entry.CacheKey == "" {
+		entry.CacheKey = key
+	}
 	entry.UpdatedAt = time.Now()
+	entry.mu.Unlock()
 	syncDownloadCacheMap.Store(key, entry)
 }
 
@@ -120,7 +177,11 @@ func pump(c *pkgapp.WebsocketClient, entry *syncDownloadEntry) {
 		if isLast {
 			// 发完即毁：客户端不会为最后一页发 ack（现状保留），也无需再持有 entry
 			// Destroy on completion: the client never acks the last page (unchanged behavior), no need to keep the entry
-			syncDownloadDelete(entry.Context, entry.TypeName)
+			if entry.CacheKey != "" {
+				syncDownloadCacheMap.Delete(entry.CacheKey)
+			} else {
+				syncDownloadDelete(entry.Context, entry.TypeName)
+			}
 			return
 		}
 	}

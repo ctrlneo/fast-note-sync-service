@@ -24,6 +24,10 @@ type UpdateSupportTask struct {
 
 func init() {
 	RegisterWithApp(func(appContainer *app.App) (Task, error) {
+		cfg := appContainer.Config()
+		if cfg == nil || cfg.App.UpdateSupportEnabled == nil || !*cfg.App.UpdateSupportEnabled {
+			return nil, nil
+		}
 		return &UpdateSupportTask{
 			app: appContainer,
 		}, nil

@@ -120,12 +120,26 @@ func mappedOIDCClaims(mapping OIDCUserMappingConfig, claims internaloidc.Claims)
 	if mapping.DisplayNameClaim != "" {
 		claims.DisplayName = rawStringClaim(claims.Raw, mapping.DisplayNameClaim)
 	}
+	if !claims.EmailVerified {
+		claims.EmailVerified = rawBoolClaim(claims.Raw, "email_verified")
+	}
 	return claims
 }
 
 func rawStringClaim(claims map[string]interface{}, name string) string {
 	value, _ := claims[name].(string)
 	return strings.TrimSpace(value)
+}
+
+func rawBoolClaim(claims map[string]interface{}, name string) bool {
+	switch v := claims[name].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	default:
+		return false
+	}
 }
 
 func (s *oidcService) findBoundUser(ctx context.Context, issuer, subject string) (*domain.User, error) {
@@ -151,6 +165,9 @@ func (s *oidcService) findOrCreateUser(ctx context.Context, config OIDCServiceCo
 	if email != "" {
 		user, err := s.userRepo.GetByEmail(ctx, email)
 		if err == nil {
+			if !claims.EmailVerified {
+				return nil, code.ErrorUserLoginFailed.WithDetails("oidc email must be verified to link an existing account")
+			}
 			return user, nil
 		}
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

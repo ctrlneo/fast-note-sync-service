@@ -46,29 +46,69 @@ func checkAuth(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 	return true
 }
 
-// checkVaultAccess 针对活跃 WebSocket 连接校验笔记库访问权限限制。
-// checkVaultAccess validates that the requested vault is within the client's allowed scope.
+// checkVaultAccess 针对活跃 WebSocket 连接校验笔记库访问权限限制（同时支持 JSON 与 Protobuf，解析失败默认拒绝）。
+// checkVaultAccess validates that the requested vault is within the client's allowed scope (supports both JSON and Protobuf; fail-closed on parse errors).
 func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger interface {
 	Warn(string, ...zapcore.Field)
 }) bool {
 	if c.Vaults == "" {
 		return true
 	}
-	var vaultInfo struct {
-		Vault string `json:"vault"`
-	}
-	if err := json.Unmarshal(msg.Data, &vaultInfo); err != nil || vaultInfo.Vault == "" {
+	if msg.Type == ClientReceiveInfo {
 		return true
 	}
-	if !util.VerifyVaultAccess(c.Vaults, vaultInfo.Vault) {
+
+	var targetVault string
+	if c.UseProtobuf() {
+		v, hasVault, err := ExtractVaultFromProtobuf(msg.Type, msg.Data)
+		if err != nil {
+			logger.Warn("WS OnMessage Protobuf Vault Parse Failed",
+				zap.String("Type", msg.Type),
+				zap.String("uid", c.User.ID),
+				zap.Error(err))
+			c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault verification failed"), msg.Type+"Ack")
+			return false
+		}
+		if !hasVault {
+			return true
+		}
+		targetVault = v
+	} else {
+		var vaultInfo struct {
+			Vault string `json:"vault"`
+		}
+		if err := json.Unmarshal(msg.Data, &vaultInfo); err != nil {
+			logger.Warn("WS OnMessage JSON Vault Parse Failed",
+				zap.String("Type", msg.Type),
+				zap.String("uid", c.User.ID),
+				zap.Error(err))
+			c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault verification failed"), msg.Type+"Ack")
+			return false
+		}
+		targetVault = vaultInfo.Vault
+	}
+
+	// PageAck messages may omit vault on legacy clients; vault ownership is enforced on syncDownloadGetForClient.
+	if targetVault == "" && isSyncPageAckAction(msg.Type) {
+		return true
+	}
+	if targetVault == "" || !util.VerifyVaultAccess(c.Vaults, targetVault) {
 		logger.Warn("WS OnMessage Vault Restricted",
 			zap.String("Type", msg.Type),
 			zap.String("uid", c.User.ID),
-			zap.String("vault", vaultInfo.Vault))
-		c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: "+vaultInfo.Vault), msg.Type+"Ack")
+			zap.String("vault", targetVault))
+		c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: "+targetVault), msg.Type+"Ack")
 		return false
 	}
 	return true
+}
+
+func isSyncPageAckAction(msgType string) bool {
+	switch msgType {
+	case NoteSyncPageAck, FileSyncPageAck, SettingSyncPageAck, FolderSyncPageAck:
+		return true
+	}
+	return false
 }
 
 // checkRBAC 将操作映射到 RBAC 权限功能点并校验客户端权限，权限不足时触发回滚。
@@ -97,15 +137,15 @@ func checkRBAC(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 // Returns an empty string if no permission check is required for the given type.
 func resolveRBACFunction(msgType string) string {
 	switch msgType {
-	case NoteReceiveSync, NoteReceiveCheck, NoteReceiveRePush, FolderReceiveSync:
+	case NoteReceiveSync, NoteReceiveCheck, NoteReceiveRePush, FolderReceiveSync, NoteSyncPageAck, FolderSyncPageAck:
 		return "note_r"
 	case NoteReceiveModify, NoteReceiveDelete, NoteReceiveRename, FolderReceiveModify, FolderReceiveDelete, FolderReceiveRename:
 		return "note_w"
-	case FileReceiveChunkDownload, FileReceiveRePush, FileReceiveSync:
+	case FileReceiveChunkDownload, FileReceiveRePush, FileReceiveSync, FileSyncPageAck:
 		return "file_r"
 	case FileReceiveUploadCheck, FileReceiveDelete, FileReceiveRename:
 		return "file_w"
-	case SettingReceiveSync, SettingReceiveCheck, SettingReceiveRePush:
+	case SettingReceiveSync, SettingReceiveCheck, SettingReceiveRePush, SettingSyncPageAck:
 		return "config_r"
 	case SettingReceiveModify, SettingReceiveDelete, SettingReceiveClear:
 		return "config_w"
@@ -214,6 +254,14 @@ func triggerRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, func
 }) {
 	rePushAction := resolveRePushAction(function)
 	if rePushAction == "" {
+		return
+	}
+	// Do not leak server-side content via compensating RePush unless the client holds read permission
+	// 若客户端不具备对应资源的读权限，拒绝写入后不得通过补偿 RePush 回传正文
+	if readFn := resolveRBACFunction(rePushAction); readFn != "" && !pkgapp.VerifyPermissions(c.Scope, "ws", c.ClientType(), readFn) {
+		return
+	}
+	if c.Server == nil {
 		return
 	}
 	if h, ok := c.Server.GetHandler(rePushAction); ok {

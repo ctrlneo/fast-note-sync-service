@@ -215,6 +215,13 @@ func (h *FileWSHandler) FileUploadCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 // FileUploadChunkBinary handles binary data for file chunk upload.
 // FileUploadChunkBinary 处理文件分块上传的二进制数据。
 func (h *FileWSHandler) FileUploadChunkBinary(c *pkgapp.WebsocketClient, data []byte) {
+	if c == nil || c.User == nil || c.User.UID <= 0 {
+		if c != nil {
+			c.ToResponse(code.ErrorNotUserAuthToken)
+		}
+		return
+	}
+
 	// Check if context is cancelled (connection might be closed)
 	// 检查 context 是否已取消（连接可能已关闭）
 	select {
@@ -634,7 +641,8 @@ func (h *FileWSHandler) FileSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 	// 分批协议快速路径：totalBatches <= 1 时直接执行，无需缓存归集
 	// Fast path: totalBatches <= 1 means single batch, skip cache accumulation
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "file", params.TotalBatches)
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "file", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -686,7 +694,7 @@ func (h *FileWSHandler) FileSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 
 		// 全部批次到达：从缓存中提取数据，清理缓存，执行差量比对
 		// All batches received: extract from cache, delete cache, run differential sync
-		syncBatchDelete(params.Context, "file")
+		syncBatchDelete(batchCtx, "file")
 		allFiles := make([]dto.FileSyncCheckRequest, 0, len(entry.Items))
 		for _, item := range entry.Items {
 			allFiles = append(allFiles, item.(dto.FileSyncCheckRequest))
@@ -820,7 +828,7 @@ func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSy
 					).WithVault(params.Vault), true, FileSyncDelete)
 				})
 
-			} else {
+			} else if hasWritePermission {
 				// File does not exist, but we still need to record exclusion and broadcast delete message to ensure data consistency
 				// 文件不存在，但仍需记录排除并广播删除消息，以确保数据一致性
 
@@ -1099,7 +1107,7 @@ func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSy
 			PageSize:     pageSize,
 			Window:       window,
 		}
-		syncDownloadStore(params.Context, "file", entry)
+		syncDownloadStoreForClient(c, params.Context, "file", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 }
@@ -1114,7 +1122,7 @@ func (h *FileWSHandler) FileSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "file")
+	entry, ok := syncDownloadGetForClient(c, params.Context, "file")
 	if !ok {
 		h.App.Logger().Warn("FileSyncPageAck: sync download entry not found",
 			zap.String(logger.FieldTraceID, c.TraceID),

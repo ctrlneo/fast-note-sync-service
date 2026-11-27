@@ -51,14 +51,15 @@ func init() {
 					bootstrapLogger.Warn("config file not found, creating default config")
 					runEnv.config = "config/config.yaml"
 
-					configDefault = strings.Replace(configDefault, "fast-note-sync-Auth-Token", util.GetRandomString(32), 1)
+					configDefault = strings.Replace(configDefault, "auth-token-key: fast-note-sync-Auth-Token", "auth-token-key: "+util.GetRandomString(32), 1)
+					configDefault = strings.Replace(configDefault, "share-token-key: fns", "share-token-key: "+util.GetRandomString(32), 1)
 
 					if err := fileurl.CreatePath(runEnv.config, os.ModePerm); err != nil {
 						bootstrapLogger.Error("config file auto create error", zap.Error(err))
 						return
 					}
 
-					file, err := os.OpenFile(runEnv.config, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0666)
+					file, err := os.OpenFile(runEnv.config, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 					if err != nil {
 						bootstrapLogger.Error("config file auto create error", zap.Error(err))
 						return

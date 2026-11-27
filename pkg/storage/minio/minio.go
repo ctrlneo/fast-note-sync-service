@@ -1,13 +1,14 @@
 package minio
 
 import (
-	"context"
+	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/pkg/errors"
 )
 
@@ -30,26 +31,34 @@ type MinIO struct {
 	Config          *Config
 }
 
-var clients = make(map[string]*MinIO)
+var (
+	clientsMu sync.RWMutex
+	clients   = make(map[string]*MinIO)
+)
+
+const maxCachedClients = 128
 
 func NewClient(conf *Config) (*MinIO, error) {
+	if err := util.ValidateOutboundURL(conf.Endpoint, []string{"http", "https"}); err != nil {
+		return nil, errors.Wrap(err, "minio")
+	}
 	var endpoint = conf.Endpoint
 	var region = conf.Region
 	var accessKeyId = conf.AccessKeyID
 	var accessKeySecret = conf.AccessKeySecret
 
 	key := cacheKey(conf)
-	if clients[key] != nil {
-		return clients[key], nil
+	clientsMu.RLock()
+	if existing, ok := clients[key]; ok {
+		clientsMu.RUnlock()
+		return existing, nil
 	}
+	clientsMu.RUnlock()
 
-	cfg, err := config.LoadDefaultConfig(context.TODO(),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyId, accessKeySecret, "")),
-		config.WithRegion(region),
-	)
-
-	if err != nil {
-		return nil, errors.Wrap(err, "minio")
+	cfg := aws.Config{
+		Region:      region,
+		Credentials: credentials.NewStaticCredentialsProvider(accessKeyId, accessKeySecret, ""),
+		HTTPClient:  util.NewSafeHTTPClient(60 * time.Second),
 	}
 
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
@@ -57,10 +66,17 @@ func NewClient(conf *Config) (*MinIO, error) {
 		o.BaseEndpoint = aws.String(endpoint)
 	})
 
-	clients[key] = &MinIO{
+	m := &MinIO{
 		S3Client:        client,
 		TransferManager: transfermanager.New(client),
 		Config:          conf,
 	}
-	return clients[key], nil
+
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if len(clients) >= maxCachedClients {
+		clear(clients)
+	}
+	clients[key] = m
+	return m, nil
 }

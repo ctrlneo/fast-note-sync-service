@@ -32,7 +32,8 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 	// 分批协议：totalBatches > 1 时归集到缓存，集齐后统一执行差量同步
 	// Batch protocol: accumulate into cache when totalBatches > 1, then run diff sync when all collected
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "folder", params.TotalBatches)
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "folder", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -82,7 +83,7 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 			return
 		}
 
-		syncBatchDelete(params.Context, "folder")
+		syncBatchDelete(batchCtx, "folder")
 		allFolders := make([]dto.FolderSyncCheckRequest, 0, len(entry.Items))
 		for _, item := range entry.Items {
 			allFolders = append(allFolders, item.(dto.FolderSyncCheckRequest))
@@ -178,7 +179,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 						UpdatedTimestamp: folder.UpdatedTimestamp,
 					},
 				).WithVault(params.Vault).WithContext(params.Context), true, FolderSyncDelete)
-			} else {
+			} else if hasWritePermission {
 				h.App.Logger().Debug("websocket_router.folder.FolderSync.FolderService.Get check failed (not found or already deleted), broadcasting delete anyway",
 					zap.String(logpkg.FieldTraceID, c.TraceID),
 					zap.String("pathHash", delFolder.PathHash))
@@ -285,7 +286,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 		}
 	}
 
-	if len(cFoldersKeys) > 0 {
+	if len(cFoldersKeys) > 0 && pkgapp.VerifyPermissions(c.Scope, "ws", c.ClientType(), "note_w") {
 		for pathHash := range cFoldersKeys {
 			folder := cFolders[pathHash]
 
@@ -341,7 +342,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 			PageSize:     pageSize,
 			Window:       window,
 		}
-		syncDownloadStore(params.Context, "folder", entry)
+		syncDownloadStoreForClient(c, params.Context, "folder", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 }
@@ -356,7 +357,7 @@ func (h *FolderWSHandler) FolderSyncPageAck(c *pkgapp.WebsocketClient, msg *pkga
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "folder")
+	entry, ok := syncDownloadGetForClient(c, params.Context, "folder")
 	if !ok {
 		h.App.Logger().Warn("FolderSyncPageAck: sync download entry not found",
 			zap.String(logpkg.FieldTraceID, c.TraceID),

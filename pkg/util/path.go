@@ -3,6 +3,7 @@
 package util
 
 import (
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -82,6 +83,112 @@ func ValidatePath(path string) bool {
 	}
 	cleaned := filepath.Clean(path)
 	return !strings.Contains(cleaned, "..") && !strings.HasPrefix(cleaned, "/")
+}
+
+// ValidateRelativePath checks if a relative vault resource path is safe against directory traversal.
+// Unlike ValidatePath, it does not fail on literal '%' characters common in Obsidian note names,
+// and allows hidden files/folders such as ".obsidian/app.json" while rejecting ".." segments,
+// absolute paths, Windows drive prefixes, and NUL bytes.
+func ValidateRelativePath(p string) bool {
+	if p == "" || strings.ContainsRune(p, '\x00') {
+		return false
+	}
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "\\") || filepath.IsAbs(p) {
+		return false
+	}
+	// Reject Windows drive prefix like C:...
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		return false
+	}
+	normalized := strings.ReplaceAll(p, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(normalized))
+	if cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+// ValidateVaultName checks that a vault name cannot traverse directories or inject path separators.
+func ValidateVaultName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
+		return false
+	}
+	return true
+}
+
+// SanitizePathComponent sanitizes a single filename component (such as vault name in backup archive filename).
+func SanitizePathComponent(name string) string {
+	s := strings.TrimSpace(name)
+	s = strings.NewReplacer("/", "_", "\\", "_", "..", "_", "\x00", "").Replace(s)
+	if s == "" || s == "." {
+		return "vault"
+	}
+	return s
+}
+
+// SafeJoin joins baseDir and relPath while guaranteeing the resolved target stays strictly inside baseDir.
+func SafeJoin(baseDir, relPath string) (string, error) {
+	if !ValidateRelativePath(relPath) {
+		return "", fmt.Errorf("invalid relative path: %q", relPath)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	normalized := strings.ReplaceAll(relPath, "\\", "/")
+	target := filepath.Join(absBase, filepath.FromSlash(normalized))
+	rel, err := filepath.Rel(absBase, target)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes base directory: %q", relPath)
+	}
+	return target, nil
+}
+
+// SafeJoinAllowEmpty behaves like SafeJoin but allows an empty relPath (returning absBase).
+func SafeJoinAllowEmpty(baseDir, relPath string) (string, error) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(relPath) == "" {
+		return absBase, nil
+	}
+	return SafeJoin(absBase, relPath)
+}
+
+// SafeWorkspaceRelPath validates and normalizes a relative path for os.OpenRoot workspace operations.
+// It rejects traversal, absolute paths, and writes targeting the .git metadata directory.
+func SafeWorkspaceRelPath(relPath string) (string, error) {
+	if !ValidateRelativePath(relPath) {
+		return "", fmt.Errorf("invalid relative path: %q", relPath)
+	}
+	normalized := strings.ReplaceAll(relPath, "\\", "/")
+	cleaned := filepath.Clean(filepath.FromSlash(normalized))
+	slashClean := filepath.ToSlash(cleaned)
+	if slashClean == "." || slashClean == ".." || strings.HasPrefix(slashClean, "../") || strings.HasPrefix(slashClean, "/") {
+		return "", fmt.Errorf("path escapes workspace root: %q", relPath)
+	}
+	// Never allow synced content to overwrite .git internal metadata or hooks
+	firstSeg := slashClean
+	if idx := strings.IndexByte(slashClean, '/'); idx >= 0 {
+		firstSeg = slashClean[:idx]
+	}
+	if strings.EqualFold(firstSeg, ".git") {
+		return "", fmt.Errorf("access to .git directory is not allowed: %q", relPath)
+	}
+	return cleaned, nil
 }
 
 // NormalizePath normalizes path for cross-platform compatibility.

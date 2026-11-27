@@ -82,10 +82,11 @@ type UserEntity struct {
 
 // ShareEntity resource sharing Claims // ShareEntity 资源分享 Claims
 type ShareEntity struct {
-	SID       int64               `json:"sid"`       // Share record ID in database // 数据库中的分享记录 ID (Share ID)
-	UID       int64               `json:"uid"`       // User ID in database // 数据库中的用户 ID (User ID)
-	Resources map[string][]string `json:"resources"` // Resource list // 资源列表
-	ExpiresAt time.Time           `json:"exp"`
+	SID         int64               `json:"sid"`       // Share record ID in database // 数据库中的分享记录 ID (Share ID)
+	UID         int64               `json:"uid"`       // User ID in database // 数据库中的用户 ID (User ID)
+	Resources   map[string][]string `json:"resources"` // Resource list // 资源列表
+	ExpiresAt   time.Time           `json:"exp"`
+	HasPassword bool                `json:"-"` // Whether share requires password (set during DB verification) // 分享是否设置了密码（由数据库校验时填充）
 }
 
 // Generate generates a new JWT Token

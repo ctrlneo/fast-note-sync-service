@@ -87,9 +87,9 @@ func (h *AdminControlHandler) CheckAdmin(c *gin.Context) {
 
 	isAdmin := false
 	if uid != 0 {
-		// AdminUID 0 means no restriction, otherwise must match AdminUID
-		// AdminUID 为 0 表示不限制，否则必须匹配 AdminUID
-		if cfg.User.AdminUID == 0 || uid == int64(cfg.User.AdminUID) {
+		// AdminUID <= 0 means no administrator is designated (fail-closed)
+		// AdminUID <= 0 表示未指定管理员（默认拒绝），必须严格匹配配置的 AdminUID
+		if cfg.User.AdminUID > 0 && uid == int64(cfg.User.AdminUID) {
 			isAdmin = true
 		}
 	}
@@ -122,7 +122,7 @@ func (h *AdminControlHandler) GetConfig(c *gin.Context) {
 
 	// Deny access if AdminUID is configured and current user is not an admin
 	// 当配置了管理员 UID 且当前用户不是管理员时，拒绝访问
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -210,7 +210,7 @@ func (h *AdminControlHandler) UpdateConfig(c *gin.Context) {
 
 	// Deny access if AdminUID is configured and current user is not an admin
 	// 当配置了管理员 UID 且当前用户不是管理员时，拒绝访问
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -468,7 +468,7 @@ func (h *AdminControlHandler) GetUserDatabaseConfig(c *gin.Context) {
 
 	// Deny access if AdminUID is configured and current user is not an admin
 	// 当配置了管理员 UID 且当前用户不是管理员时，拒绝访问
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -536,7 +536,7 @@ func (h *AdminControlHandler) UpdateUserDatabaseConfig(c *gin.Context) {
 
 	// Deny access if AdminUID is configured and current user is not an admin
 	// 当配置了管理员 UID 且当前用户不是管理员时，拒绝访问
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -620,9 +620,16 @@ func (h *AdminControlHandler) ValidateUserDatabaseConfig(c *gin.Context) {
 	cfg := h.App.Config()
 	// Deny access if AdminUID is configured and current user is not an admin
 	// 当配置了管理员 UID 且当前用户不是管理员时，拒绝访问
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
+	}
+
+	if params.Type == "mysql" || params.Type == "postgres" {
+		if err := util.ValidateNotCloudMetadataHost(params.Host); err != nil {
+			response.ToResponse(code.ErrorInvalidParams.WithDetails("Invalid database host: " + err.Error()))
+			return
+		}
 	}
 
 	// Map DTO to DatabaseConfig
@@ -720,7 +727,7 @@ func (h *AdminControlHandler) GetCloudflareConfig(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -765,7 +772,7 @@ func (h *AdminControlHandler) UpdateCloudflareConfig(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -813,7 +820,7 @@ func (h *AdminControlHandler) CreateUser(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -868,7 +875,7 @@ func (h *AdminControlHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -930,7 +937,7 @@ func (h *AdminControlHandler) GetUsers(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -971,7 +978,7 @@ func (h *AdminControlHandler) GetSystemInfo(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -1127,7 +1134,7 @@ func (h *AdminControlHandler) Upgrade(c *gin.Context) {
 	cfg := h.App.Config()
 	uid := pkgapp.GetUID(c)
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -1246,7 +1253,7 @@ func (h *AdminControlHandler) Restart(c *gin.Context) {
 	cfg := h.App.Config()
 	uid := pkgapp.GetUID(c)
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -1283,7 +1290,7 @@ func (h *AdminControlHandler) GC(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -1337,7 +1344,7 @@ func (h *AdminControlHandler) GetWSClients(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -1366,7 +1373,7 @@ func (h *AdminControlHandler) KickWSClient(c *gin.Context) {
 		return
 	}
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}
@@ -1482,7 +1489,7 @@ func (h *AdminControlHandler) CloudflaredTunnelDownload(c *gin.Context) {
 	cfg := h.App.Config()
 	uid := pkgapp.GetUID(c)
 
-	if cfg.User.AdminUID != 0 && uid != int64(cfg.User.AdminUID) {
+	if cfg.User.AdminUID <= 0 || uid != int64(cfg.User.AdminUID) {
 		response.ToResponse(code.ErrorUserIsNotAdmin)
 		return
 	}

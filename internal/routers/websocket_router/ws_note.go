@@ -714,7 +714,8 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 	// 分批协议快速路径：totalBatches <= 1 时直接执行，无需缓存归集
 	// Fast path: totalBatches <= 1 means single batch, skip cache accumulation
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "note", params.TotalBatches)
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "note", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -766,7 +767,7 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 
 		// 全部批次到达：从缓存中提取数据，清理缓存，执行差量比对
 		// All batches received: extract from cache, delete cache, run differential sync
-		syncBatchDelete(params.Context, "note")
+		syncBatchDelete(batchCtx, "note")
 		allNotes := make([]dto.NoteSyncCheckRequest, 0, len(entry.Items))
 		for _, item := range entry.Items {
 			allNotes = append(allNotes, item.(dto.NoteSyncCheckRequest))
@@ -910,7 +911,7 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 					).WithVault(params.Vault), true, NoteSyncDelete)
 				})
 
-			} else {
+			} else if hasWritePermission {
 				// Note does not exist, but we still need to record exclusion and broadcast delete message to ensure data consistency
 				// 笔记不存在，但仍需记录排除并广播删除消息，以确保数据一致性
 
@@ -1204,7 +1205,7 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 				return n.Content, nil
 			},
 		}
-		syncDownloadStore(params.Context, "note", entry)
+		syncDownloadStoreForClient(c, params.Context, "note", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 }
@@ -1219,7 +1220,7 @@ func (h *NoteWSHandler) NoteSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "note")
+	entry, ok := syncDownloadGetForClient(c, params.Context, "note")
 	if !ok {
 		h.App.Logger().Warn("NoteSyncPageAck: sync download entry not found",
 			zap.String(logger.FieldTraceID, c.TraceID),

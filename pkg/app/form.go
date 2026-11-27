@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	ut "github.com/go-playground/universal-translator"
 	"github.com/go-playground/validator/v10"
 	"github.com/haierkeys/fast-note-sync-service/pkg/json"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 type ValidError struct {
@@ -99,39 +101,111 @@ func BindAndValid(c *gin.Context, obj interface{}) (bool, ValidErrors) {
 		return false, errs // Return validation error // 返回验证错误
 	}
 
+	// Defense-in-depth: enforce token vault allowlist against the actually bound DTO Vault field
+	// 纵深防御：对实际绑定到 DTO 的 Vault 字段二次校验白名单，防止 Query/Body 参数污染绕过中间件
+	if allowedVaults, ok := c.Get("vaults"); ok {
+		if vaultsStr, ok := allowedVaults.(string); ok && vaultsStr != "" {
+			if boundVault := extractBoundVaultField(obj); boundVault != "" && !util.VerifyVaultAccess(vaultsStr, boundVault) {
+				errs = append(errs, &ValidError{
+					Key:     "vault",
+					Message: "Vault access restricted: " + boundVault,
+				})
+				return false, errs
+			}
+		}
+	}
+
 	return true, nil // Binding and validation both succeeded, returns true // 绑定和验证都成功，返回 true
 }
 
-// RequestParam extracts the specified parameter from the request without consuming or breaking the request body stream.
-// RequestParam 从请求中提取指定参数（支持 Query、Form、JSON Body），且不消费或破坏请求体流。
-func RequestParam(c *gin.Context, key string) string {
-	if v := c.Query(key); v != "" {
-		return v
+func extractBoundVaultField(obj interface{}) string {
+	if obj == nil {
+		return ""
 	}
-	if v := c.PostForm(key); v != "" {
-		return v
+	v := reflect.ValueOf(obj)
+	for v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return ""
+		}
+		v = v.Elem()
 	}
-	if c.Request != nil && strings.Contains(c.ContentType(), "application/json") && c.Request.Body != nil {
+	if v.Kind() != reflect.Struct {
+		return ""
+	}
+	f := v.FieldByName("Vault")
+	if f.IsValid() && f.Kind() == reflect.String {
+		return f.String()
+	}
+	return ""
+}
+
+// RequestParamValues extracts all non-empty values for key across URL query, form body, and JSON body
+// (with case-insensitive key matching on query/JSON) without consuming the request body stream.
+// RequestParamValues 从 Query、Form 和 JSON Body 提取指定键的全部非空值（不消费请求体），用于防参数污染校验。
+func RequestParamValues(c *gin.Context, key string) []string {
+	var values []string
+	seen := make(map[string]struct{})
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			values = append(values, v)
+		}
+	}
+
+	if c.Request != nil && c.Request.URL != nil {
+		for qk, qvs := range c.Request.URL.Query() {
+			if strings.EqualFold(qk, key) {
+				for _, qv := range qvs {
+					add(qv)
+				}
+			}
+		}
+	}
+
+	ct := c.ContentType()
+	if strings.Contains(ct, "application/x-www-form-urlencoded") || strings.Contains(ct, "multipart/form-data") {
+		if v := c.PostForm(key); v != "" {
+			add(v)
+		}
+	}
+
+	if c.Request != nil && strings.Contains(ct, "application/json") && c.Request.Body != nil {
 		bodyBytes, err := io.ReadAll(c.Request.Body)
 		if err == nil {
 			c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 			var bodyObj map[string]interface{}
 			if err := json.Unmarshal(bodyBytes, &bodyObj); err == nil {
-				if val, ok := bodyObj[key]; ok {
-					if strVal, ok := val.(string); ok {
-						return strVal
+				for bk, val := range bodyObj {
+					if !strings.EqualFold(bk, key) || val == nil {
+						continue
 					}
 					switch valType := val.(type) {
+					case string:
+						add(valType)
 					case float64:
-						return strconv.FormatFloat(valType, 'f', -1, 64)
+						add(strconv.FormatFloat(valType, 'f', -1, 64))
 					case bool:
-						return strconv.FormatBool(valType)
+						add(strconv.FormatBool(valType))
 					default:
-						return fmt.Sprintf("%v", val)
+						add(fmt.Sprintf("%v", val))
 					}
 				}
 			}
 		}
+	}
+
+	return values
+}
+
+// RequestParam extracts the specified parameter from the request without consuming or breaking the request body stream.
+// RequestParam 从请求中提取指定参数（支持 Query、Form、JSON Body），且不消费或破坏请求体流。
+func RequestParam(c *gin.Context, key string) string {
+	vals := RequestParamValues(c, key)
+	if len(vals) > 0 {
+		return vals[0]
 	}
 	return ""
 }

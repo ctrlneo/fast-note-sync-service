@@ -13,11 +13,11 @@ import (
 
 func getUIDFromContext(ctx context.Context) int64 {
 	if val := ctx.Value("uid"); val != nil {
-		if uid, ok := val.(int64); ok {
+		if uid, ok := val.(int64); ok && uid > 0 {
 			return uid
 		}
 	}
-	return 1
+	return 0
 }
 
 func getClientInfoFromContext(ctx context.Context) (string, string, string) {
@@ -64,6 +64,9 @@ func getArgs(req mcp.CallToolRequest) map[string]interface{} {
 }
 
 func checkPermission(ctx context.Context, function string) error {
+	if getUIDFromContext(ctx) <= 0 {
+		return fmt.Errorf("unauthorized: missing authenticated user")
+	}
 	scope, _ := ctx.Value("scope").(string)
 	cType, _, _ := getClientInfoFromContext(ctx)
 	if !pkgapp.VerifyPermissions(scope, "mcp", cType, function) {

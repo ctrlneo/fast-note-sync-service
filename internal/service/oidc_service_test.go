@@ -64,8 +64,9 @@ func TestOIDCServiceBindsExistingEmailWhenIdentityMissing(t *testing.T) {
 	}
 
 	dto, err := svc.Authenticate(context.Background(), providerConfig, internaloidc.Claims{
-		Subject: "subject-1",
-		Email:   "oidc@example.com",
+		Subject:       "subject-1",
+		Email:         "oidc@example.com",
+		EmailVerified: true,
 	}, "127.0.0.1", "WebGUI", "test-agent")
 	if err != nil {
 		t.Fatalf("Authenticate() error = %v", err)
@@ -75,6 +76,35 @@ func TestOIDCServiceBindsExistingEmailWhenIdentityMissing(t *testing.T) {
 	}
 	if len(identityRepo.created) != 1 || identityRepo.created[0].UID != 42 {
 		t.Fatalf("created identities = %#v", identityRepo.created)
+	}
+}
+
+func TestOIDCServiceRejectsUnverifiedEmailBinding(t *testing.T) {
+	userRepo := &fakeOIDCUserRepo{
+		byEmail: map[string]*domain.User{
+			"oidc@example.com": {UID: 42, Email: "oidc@example.com", Username: "oidc-user"},
+		},
+	}
+	identityRepo := &fakeOIDCIdentityRepo{byIssuerSubject: map[string]*domain.OIDCIdentity{}}
+	svc := NewOIDCService(userRepo, identityRepo, &fakeOIDCTokenService{})
+	providerConfig := OIDCServiceConfig{
+		Issuer: "https://issuer.example",
+		UserMapping: OIDCUserMappingConfig{
+			SubjectClaim: "sub",
+			EmailClaim:   "email",
+		},
+	}
+
+	_, err := svc.Authenticate(context.Background(), providerConfig, internaloidc.Claims{
+		Subject:       "subject-unverified",
+		Email:         "oidc@example.com",
+		EmailVerified: false,
+	}, "127.0.0.1", "WebGUI", "test-agent")
+	if err == nil {
+		t.Fatal("Authenticate() error = nil, want rejection for unverified email binding")
+	}
+	if len(identityRepo.created) != 0 {
+		t.Fatalf("unverified email must not bind existing user, created = %#v", identityRepo.created)
 	}
 }
 

@@ -39,6 +39,14 @@ var defaultSecretKeys = []string{
 	"",
 }
 
+var defaultShareSecretKeys = []string{
+	"fns",
+	"6666",
+	"",
+}
+
+const minRecommendedSecretKeyLen = 32
+
 // DefaultShutdownTimeout default shutdown timeout duration
 // DefaultShutdownTimeout 默认关闭超时时间
 const DefaultShutdownTimeout = 30 * time.Second
@@ -67,14 +75,14 @@ func checkSecurityConfigWithConfig(cfg *internalApp.AppConfig, lg *zap.Logger) {
 		}
 	}
 
-	if isDefault {
+	if isDefault || len(cfg.Security.AuthTokenKey) < minRecommendedSecretKeyLen {
 		// Output to console
 		// 输出到控制台
 		fmt.Println()
 		fmt.Println(strings.Repeat("=", 60))
-		fmt.Println("⚠️  SECURITY WARNING: Using default secret key!")
+		fmt.Println("⚠️  SECURITY WARNING: Weak or default security.auth-token-key!")
 		fmt.Println()
-		fmt.Println("Please modify 'security.auth-token-key' in config.yaml")
+		fmt.Println("Please modify 'security.auth-token-key' in config.yaml (recommend >= 32 chars)")
 		fmt.Println("Generate a secure key with:")
 		fmt.Println("  openssl rand -base64 32")
 		fmt.Println(strings.Repeat("=", 60))
@@ -83,7 +91,30 @@ func checkSecurityConfigWithConfig(cfg *internalApp.AppConfig, lg *zap.Logger) {
 		// Record to log
 		// 记录到日志
 		if lg != nil {
-			lg.Warn("Using default secret key - please change security.auth-token-key in config.yaml")
+			lg.Warn("Using default or weak auth-token-key - please change security.auth-token-key in config.yaml")
+		}
+	}
+
+	isShareDefault := false
+	for _, key := range defaultShareSecretKeys {
+		if cfg.Security.ShareTokenKey == key {
+			isShareDefault = true
+			break
+		}
+	}
+	if isShareDefault || len(cfg.Security.ShareTokenKey) < minRecommendedSecretKeyLen {
+		fmt.Println()
+		fmt.Println(strings.Repeat("=", 60))
+		fmt.Println("⚠️  SECURITY WARNING: Weak or default security.share-token-key!")
+		fmt.Println()
+		fmt.Println("Please modify 'security.share-token-key' in config.yaml (recommend >= 32 chars)")
+		fmt.Println("Generate a secure key with:")
+		fmt.Println("  openssl rand -base64 32")
+		fmt.Println(strings.Repeat("=", 60))
+		fmt.Println()
+
+		if lg != nil {
+			lg.Warn("Using default or weak share-token-key - please change security.share-token-key in config.yaml")
 		}
 	}
 }

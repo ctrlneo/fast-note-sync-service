@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,4 +331,70 @@ func TestUserAuthTokenWithConfig_InjectsTokenContextAttributes(t *testing.T) {
 	assert.Equal(t, 1, capturedIssueType, "token_issue_type should be 1 (Login)")
 	// Verify token_client_type injected correctly // 验证 token_client_type 注入正确
 	assert.Equal(t, "WebGui", capturedClientType, "token_client_type should match dbToken.ClientType")
+}
+
+func TestUserAuthTokenWithConfig_BlocksQueryBodyVaultMismatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tokenSvc := &fakeMiddlewareTokenService{activeToken: &domain.AuthToken{
+		ID:          4,
+		UID:         1,
+		TokenString: "nonce-vault",
+		Status:      1,
+		Scope:       "p:rest c:ObsidianPlugin f:note_rw",
+		Vaults:      "allowed",
+		IssueType:   2,
+		ExpiredAt:   time.Now().Add(time.Hour),
+	}}
+
+	router := gin.New()
+	router.Use(UserAuthTokenWithConfig("test-secret", tokenSvc))
+	router.POST("/api/note", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
+	})
+
+	token := newMiddlewareJWT(t, "test-secret", "nonce-vault")
+	req := httptest.NewRequest(http.MethodPost, "/api/note?vault=allowed", strings.NewReader(`{"vault":"secret","path":"a.md"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("x-client", "ObsidianPlugin")
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	var res app.Res
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+	assert.Equal(t, code.ErrorAuthTokenScopeRestricted.Code(), res.Code)
+}
+
+func TestUserAuthTokenWithConfig_ShareAllowsFileScopeAndRejectsConfigOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	runShare := func(scope string) app.Res {
+		tokenSvc := &fakeMiddlewareTokenService{activeToken: &domain.AuthToken{
+			ID:          5,
+			UID:         1,
+			TokenString: "nonce-share",
+			Status:      1,
+			Scope:       scope,
+			IssueType:   2,
+			ExpiredAt:   time.Now().Add(time.Hour),
+		}}
+		router := gin.New()
+		router.Use(UserAuthTokenWithConfig("test-secret", tokenSvc))
+		router.POST("/api/share", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
+		})
+		token := newMiddlewareJWT(t, "test-secret", "nonce-share")
+		req := httptest.NewRequest(http.MethodPost, "/api/share", strings.NewReader(`{"vault":"main","path":"img.png"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("x-client", "ObsidianPlugin")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var res app.Res
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+		return res
+	}
+
+	assert.Equal(t, code.Success.Code(), runShare("p:rest c:ObsidianPlugin f:file_w").Code)
+	assert.Equal(t, code.ErrorAuthTokenScopeRestricted.Code(), runShare("p:rest c:ObsidianPlugin f:config_w").Code)
 }

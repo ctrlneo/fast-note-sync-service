@@ -1,8 +1,11 @@
 package websocket_router
 
 import (
+	"fmt"
 	"sync"
 	"time"
+
+	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 )
 
 // syncBatchEntry 单个类型的分批缓存条目
@@ -53,13 +56,30 @@ func init() {
 			time.Sleep(1 * time.Minute)
 			now := time.Now()
 			syncBatchCacheMap.Range(func(k, v interface{}) bool {
-				if now.Sub(v.(*syncBatchEntry).UpdatedAt) > syncBatchCacheTTL {
+				entry := v.(*syncBatchEntry)
+				entry.mu.Lock()
+				expired := now.Sub(entry.UpdatedAt) > syncBatchCacheTTL
+				entry.mu.Unlock()
+				if expired {
 					syncBatchCacheMap.Delete(k)
 				}
 				return true
 			})
 		}
 	}()
+}
+
+// syncBatchClientContext 构造按 UID、连接 TraceID、Vault 隔离的分批缓存上下文键，防止跨用户/跨库缓存污染
+func syncBatchClientContext(c *pkgapp.WebsocketClient, vault, context string) string {
+	var uid int64
+	var traceID string
+	if c != nil {
+		traceID = c.TraceID
+		if c.User != nil {
+			uid = c.User.UID
+		}
+	}
+	return fmt.Sprintf("u:%d|t:%s|v:%s|c:%s", uid, traceID, vault, context)
 }
 
 // syncBatchKey 构造缓存 key（Build cache key from context + type name）
