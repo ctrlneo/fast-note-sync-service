@@ -35,7 +35,7 @@ func NewMessageInterceptor(appContainer *app.App) func(*pkgapp.WebsocketClient, 
 func checkAuth(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger interface {
 	Warn(string, ...zapcore.Field)
 }) bool {
-	if c.User == nil {
+	if c.GetUser() == nil {
 		logger.Warn("WS User not authenticated",
 			zap.String("msgType", msg.Type),
 			zap.String("traceId", c.TraceID))
@@ -43,6 +43,13 @@ func checkAuth(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 		return false
 	}
 	return true
+}
+
+func clientLogUID(c *pkgapp.WebsocketClient) string {
+	if u := c.GetUser(); u != nil {
+		return u.ID
+	}
+	return ""
 }
 
 // checkVaultAccess 针对活跃 WebSocket 连接校验笔记库访问权限限制（同时支持 JSON 与 Protobuf，解析失败默认拒绝）。
@@ -64,7 +71,7 @@ func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, l
 		if err != nil {
 			logger.Warn("WS OnMessage Protobuf Vault Parse Failed",
 				zap.String("Type", msg.Type),
-				zap.String("uid", c.User.ID),
+				zap.String("uid", clientLogUID(c)),
 				zap.Error(err))
 			c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault verification failed"), msg.Type+"Ack")
 			return false
@@ -80,7 +87,7 @@ func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, l
 		if err := json.Unmarshal(msg.Data, &vaultInfo); err != nil {
 			logger.Warn("WS OnMessage JSON Vault Parse Failed",
 				zap.String("Type", msg.Type),
-				zap.String("uid", c.User.ID),
+				zap.String("uid", clientLogUID(c)),
 				zap.Error(err))
 			c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault verification failed"), msg.Type+"Ack")
 			return false
@@ -95,7 +102,7 @@ func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, l
 	if !p.CanAccessVault(targetVault) {
 		logger.Warn("WS OnMessage Vault Restricted",
 			zap.String("Type", msg.Type),
-			zap.String("uid", c.User.ID),
+			zap.String("uid", clientLogUID(c)),
 			zap.String("vault", targetVault))
 		c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: "+targetVault), msg.Type+"Ack")
 		return false
@@ -127,7 +134,7 @@ func checkRBAC(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 	}
 	logger.Warn("WS OnMessage Permission Denied",
 		zap.String("Type", msg.Type),
-		zap.String("uid", c.User.ID),
+		zap.String("uid", clientLogUID(c)),
 		zap.String("function", function))
 	return handlePermissionDenied(c, msg, function, logger)
 }
@@ -267,7 +274,7 @@ func triggerRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, func
 	if h, ok := c.Server.GetHandler(rePushAction); ok {
 		logger.Info("WS Trigger RePush on permission denied",
 			zap.String("action", rePushAction),
-			zap.String("uid", c.User.ID))
+			zap.String("uid", clientLogUID(c)))
 		h(c, msg)
 	}
 }

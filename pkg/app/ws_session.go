@@ -16,6 +16,11 @@ type PathHashGetter interface {
 	GetPathHash() string
 }
 
+// VaultGetter identifies a binary chunk session by its target vault name.
+type VaultGetter interface {
+	GetVault() string
+}
+
 // SessionCreatedAtGetter exposes creation time for stale session eviction.
 type SessionCreatedAtGetter interface {
 	GetCreatedAt() time.Time
@@ -45,15 +50,27 @@ func (w *WebsocketServer) GetSession(uid string, sessionID string) any {
 //
 //go:noinline
 func (w *WebsocketServer) GetSessionByPathHash(uid string, pathHash string) any {
+	return w.GetSessionByVaultPathHash(uid, "", pathHash)
+}
+
+// GetSessionByVaultPathHash gets global binary upload session matching uid, vault, and pathHash.
+// When vault is non-empty, the session must implement VaultGetter and match the exact vault.
+func (w *WebsocketServer) GetSessionByVaultPathHash(uid, vault, pathHash string) any {
 	w.sessionsMu.RLock()
 	defer w.sessionsMu.RUnlock()
 	if userSessions, ok := w.binaryChunkSessions[uid]; ok {
 		for _, session := range userSessions {
-			if getter, ok := session.(PathHashGetter); ok {
-				if getter.GetPathHash() == pathHash {
-					return session
+			getter, ok := session.(PathHashGetter)
+			if !ok || getter.GetPathHash() != pathHash {
+				continue
+			}
+			if vault != "" {
+				vGetter, ok := session.(VaultGetter)
+				if !ok || vGetter.GetVault() != vault {
+					continue
 				}
 			}
+			return session
 		}
 	}
 	return nil
@@ -73,6 +90,11 @@ func (w *WebsocketServer) RemoveSession(uid string, sessionID string) {
 
 // CleanSessionsByPathHash cleans up existing sessions for a specific path hash of a user.
 func (w *WebsocketServer) CleanSessionsByPathHash(uid string, pathHash string) {
+	w.CleanSessionsByVaultPathHash(uid, "", pathHash)
+}
+
+// CleanSessionsByVaultPathHash cleans up existing sessions matching uid, vault, and pathHash.
+func (w *WebsocketServer) CleanSessionsByVaultPathHash(uid, vault, pathHash string) {
 	w.sessionsMu.Lock()
 	defer w.sessionsMu.Unlock()
 
@@ -83,11 +105,17 @@ func (w *WebsocketServer) CleanSessionsByPathHash(uid string, pathHash string) {
 
 	var sessionIDsToRemove []string
 	for sessionID, session := range userSessions {
-		if getter, ok := session.(PathHashGetter); ok {
-			if getter.GetPathHash() == pathHash {
-				sessionIDsToRemove = append(sessionIDsToRemove, sessionID)
+		getter, ok := session.(PathHashGetter)
+		if !ok || getter.GetPathHash() != pathHash {
+			continue
+		}
+		if vault != "" {
+			vGetter, ok := session.(VaultGetter)
+			if !ok || vGetter.GetVault() != vault {
+				continue
 			}
 		}
+		sessionIDsToRemove = append(sessionIDsToRemove, sessionID)
 	}
 
 	for _, sessionID := range sessionIDsToRemove {

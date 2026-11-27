@@ -1,6 +1,9 @@
 package websocket_router
 
 import (
+	"context"
+	"encoding/binary"
+	"path/filepath"
 	"testing"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
@@ -153,4 +156,60 @@ func TestTriggerRePush_DoesNotLeakContentWithoutReadPermission(t *testing.T) {
 		Data: []byte(`{"vault":"main","path":"ok.md"}`),
 	}, "note_w", zap.NewNop())
 	assert.True(t, rePushCalled, "read-only client with note_r should still receive rollback RePush")
+}
+
+func TestUploadSessions_EnforceVaultAllowlistAndIsolation(t *testing.T) {
+	testApp := app.NewTestApp(&app.Services{})
+	wss := pkgapp.NewWebsocketServer(pkgapp.WSConfig{}, testApp)
+	h := NewFileWSHandler(testApp)
+
+	sessionID := "12345678-1234-1234-1234-123456789012" // 36-byte UUID
+	savePathA := filepath.Join(t.TempDir(), "vault_a.tmp")
+	sessA := &FileUploadBinaryChunkSession{
+		ID:             sessionID,
+		Vault:          "vault-a",
+		Path:           "assets/pic.png",
+		PathHash:       "same-hash",
+		ChunkSize:      1024,
+		TotalChunks:    2,
+		SavePath:       savePathA,
+		uploadedChunks: make(map[uint32]struct{}),
+	}
+	sessB := &FileUploadBinaryChunkSession{
+		ID:             "87654321-4321-4321-4321-210987654321",
+		Vault:          "vault-b",
+		Path:           "assets/pic.png",
+		PathHash:       "same-hash",
+		ChunkSize:      1024,
+		TotalChunks:    2,
+		uploadedChunks: make(map[uint32]struct{}),
+	}
+	wss.SetSession("1", sessA.ID, sessA)
+	wss.SetSession("1", sessB.ID, sessB)
+
+	// 1. Vault-scoped lookup and cleanup isolate same pathHash across distinct vaults
+	assert.Equal(t, sessA, wss.GetSessionByVaultPathHash("1", "vault-a", "same-hash"))
+	assert.Equal(t, sessB, wss.GetSessionByVaultPathHash("1", "vault-b", "same-hash"))
+	wss.CleanSessionsByVaultPathHash("1", "vault-b", "same-hash")
+	assert.Nil(t, wss.GetSession("1", sessB.ID), "vault-b session should be cleaned")
+	assert.NotNil(t, wss.GetSession("1", sessA.ID), "vault-a session must remain untouched")
+
+	// 2. Narrowed token (only vault-b allowed) cannot resume/write chunks into vault-a's session
+	user := &pkgapp.UserEntity{UID: 1}
+	user.ID = "1"
+	narrowClient := &pkgapp.WebsocketClient{
+		Server: wss,
+		WsCtx:  context.Background(),
+		User:   user,
+		Vaults: "vault-b",
+		Scope:  "p:ws c:* f:file_w",
+	}
+	payload := make([]byte, 40+5)
+	copy(payload[:36], sessionID)
+	binary.BigEndian.PutUint32(payload[36:40], 0)
+	copy(payload[40:], []byte("hello"))
+
+	h.FileUploadChunkBinary(narrowClient, payload)
+	assert.Empty(t, sessA.uploadedChunks, "chunk from vault-b-only token must not write into vault-a session")
+	assert.NoFileExists(t, savePathA, "disallowed vault must not even create temp file on disk")
 }

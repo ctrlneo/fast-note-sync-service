@@ -102,10 +102,17 @@ func (s *FileUploadBinaryChunkSession) Cleanup() {
 	}
 }
 
-// GetPathHash returns the path hash of the session
-// GetPathHash 返回会话的路径哈希值
+// GetPathHash returns the path hash of the session safely.
+// GetPathHash 安全返回会话的路径哈希值。
 func (s *FileUploadBinaryChunkSession) GetPathHash() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.PathHash
+}
+
+// GetVault returns the target vault name of the session.
+func (s *FileUploadBinaryChunkSession) GetVault() string {
+	return s.Vault
 }
 
 func (s *FileUploadBinaryChunkSession) GetCreatedAt() time.Time {
@@ -268,6 +275,16 @@ func (h *FileWSHandler) FileUploadChunkBinary(c *pkgapp.WebsocketClient, data []
 		c.ToResponse(code.ErrorFileUploadSessionNotFound.WithData(map[string]string{
 			"sessionID": sessionID,
 		}))
+		return
+	}
+
+	// Enforce current connection's vault allowlist before accepting chunks into an existing upload session
+	// 写入分片前强制按当前连接的 Vault 白名单校验会话目标仓库，防止窄权限重连令牌跨库续写
+	if !c.Principal().CanAccessVault(session.Vault) {
+		h.logWarn(c, "websocket_router.file.FileUploadChunkBinary",
+			zap.String("vault", session.Vault),
+			zap.String("sessionID", sessionID))
+		c.ToResponse(code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: " + session.Vault))
 		return
 	}
 
@@ -494,9 +511,9 @@ func (h *FileWSHandler) FileRename(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 	uid := c.User.UID
 	uidStr := strconv.FormatInt(uid, 10)
 
-	// Check if there is an active upload session for the old path hash
-	// 检查旧路径哈希是否存在活跃的上传会话
-	activeSession := c.Server.GetSessionByPathHash(uidStr, params.OldPathHash)
+	// Check if there is an active upload session for the old path hash in the same vault
+	// 检查同一仓库内旧路径哈希是否存在活跃的上传会话
+	activeSession := c.Server.GetSessionByVaultPathHash(uidStr, params.Vault, params.OldPathHash)
 	if activeSession != nil {
 		if sess, ok := activeSession.(*FileUploadBinaryChunkSession); ok {
 			sess.mu.Lock()
@@ -1189,9 +1206,9 @@ func (h *FileWSHandler) handleFileUploadSessionTimeout(c *pkgapp.WebsocketClient
 // handleFileUploadSession initializes a file upload session and returns upload message.
 // handleFileUploadSession 初始化一个文件上传会话并返回上传消息.
 func (h *FileWSHandler) handleFileUploadSessionCreate(c *pkgapp.WebsocketClient, vault, path, pathHash, contentHash string, size, ctime, mtime int64, context string) (*FileUploadBinaryChunkSession, error) {
-	// Check if there is an active session for the same path hash, reuse it if attributes match
-	// 检查是否已存在相同路径哈希的活跃会话，如果属性一致则直接复用
-	if existingSession := c.Server.GetSessionByPathHash(c.User.ID, pathHash); existingSession != nil {
+	// Check if there is an active session for the same vault + path hash, reuse it if attributes match
+	// 检查同一仓库内是否已存在相同路径哈希的活跃会话，如果属性一致则直接复用
+	if existingSession := c.Server.GetSessionByVaultPathHash(c.User.ID, vault, pathHash); existingSession != nil {
 		if session, ok := existingSession.(*FileUploadBinaryChunkSession); ok {
 			if session.ContentHash == contentHash && session.Vault == vault && session.Size == size {
 				h.App.Logger().Info("FileUploadSessionCreate: reusing existing active session for path hash",
@@ -1206,14 +1223,14 @@ func (h *FileWSHandler) handleFileUploadSessionCreate(c *pkgapp.WebsocketClient,
 		}
 	}
 
-	// Clean up any existing stale sessions for the same file path hash to prevent resource leak and duplication
+	// Clean up any existing stale sessions for the same vault + path hash to prevent resource leak and duplication
 	h.App.Logger().Info("FileUploadSessionCreate: cleaning existing stale sessions for path hash",
 		zap.String("traceId", c.TraceID),
 		zap.Int64("uid", c.User.UID),
 		zap.String("pathHash", pathHash),
 		zap.String("path", path),
 	)
-	c.Server.CleanSessionsByPathHash(c.User.ID, pathHash)
+	c.Server.CleanSessionsByVaultPathHash(c.User.ID, vault, pathHash)
 
 	sessionID := uuid.New().String()
 	h.App.Logger().Info("FileUploadSessionCreate: creating upload session",

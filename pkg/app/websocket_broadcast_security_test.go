@@ -1,8 +1,12 @@
 package app
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -115,4 +119,59 @@ func TestWebsocketClient_RegisterAuthenticatedClient_AtomicAndSingleShot(t *test
 	closedClient.cancelContext()
 	_, _, ok = wss.registerAuthenticatedClient(closedClient, userB, "", "", wss.authEpoch.Load())
 	assert.False(t, ok)
+}
+
+func TestWebsocketClient_ConcurrentAuthAndFirstBusinessFrame(t *testing.T) {
+	wss := &WebsocketServer{
+		clients:     make(ConnStorage),
+		userClients: make(map[string]ConnStorage),
+	}
+	client := &WebsocketClient{Server: wss}
+	client.initContext("trace-race")
+	defer client.cancelContext()
+
+	user := &UserEntity{UID: 7, TokenID: 77}
+	user.ID = "7"
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, ok := wss.registerAuthenticatedClient(client, user, "p:ws f:note_rw", "vault-a", wss.authEpoch.Load())
+		assert.True(t, ok)
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			if client.GetUser() != nil {
+				// Once identity is visible, UserClients must already be populated and broadcast must not race.
+				assert.True(t, client.Principal().IsAuthenticated())
+				client.BroadcastResponse(code.Success.WithVault("vault-a"), true, "NoteSyncModify")
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func TestWebsocketServer_CloseAllConnectionsDrainsInFlightHandlers(t *testing.T) {
+	wss := &WebsocketServer{
+		clients:     make(ConnStorage),
+		userClients: make(map[string]ConnStorage),
+	}
+
+	assert.True(t, wss.beginHandler())
+	var finished atomic.Bool
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		finished.Store(true)
+		wss.endHandler()
+	}()
+
+	wss.CloseAllConnections()
+	// New handlers must be rejected once shutdown starts.
+	assert.False(t, wss.beginHandler())
+
+	wss.WaitAllClosed(time.Second)
+	assert.True(t, finished.Load(), "WaitAllClosed must wait for admitted in-flight WS handlers to finish")
 }

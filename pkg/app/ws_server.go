@@ -50,6 +50,9 @@ type WebsocketServer struct {
 	clients            ConnStorage
 	userClients        map[string]ConnStorage
 	connWg             sync.WaitGroup
+	handlerWg          sync.WaitGroup // Tracks in-flight WS message handlers and async binary chunk tasks
+	shutdownMu         sync.RWMutex   // Guards closing flag with handlerWg.Add/Wait ordering
+	closing            bool           // Set in CloseAllConnections to stop admitting new handlers before draining
 	mu                 sync.RWMutex
 	authEpoch          atomic.Uint64 // Monotonic token-policy epoch incremented on KickToken/UpdateTokenScope
 	upOnce             sync.Once
@@ -307,8 +310,28 @@ func (w *WebsocketServer) RemoveUserClient(c *WebsocketClient) {
 	log(LogInfo, "WS Client Remove", zap.Int("userCount", len(w.clients)))
 }
 
-// CloseAllConnections sends a close frame to all active WebSocket connections.
+// beginHandler admits a WS message handler or async binary chunk task if the server is not shutting down.
+func (w *WebsocketServer) beginHandler() bool {
+	w.shutdownMu.RLock()
+	if w.closing {
+		w.shutdownMu.RUnlock()
+		return false
+	}
+	w.handlerWg.Add(1)
+	w.shutdownMu.RUnlock()
+	return true
+}
+
+func (w *WebsocketServer) endHandler() {
+	w.handlerWg.Done()
+}
+
+// CloseAllConnections stops admitting new WS handlers and sends a close frame to all active connections.
 func (w *WebsocketServer) CloseAllConnections() {
+	w.shutdownMu.Lock()
+	w.closing = true
+	w.shutdownMu.Unlock()
+
 	w.mu.RLock()
 	clients := make([]*WebsocketClient, 0, len(w.clients))
 	for _, c := range w.clients {
@@ -323,17 +346,19 @@ func (w *WebsocketServer) CloseAllConnections() {
 	}
 }
 
-// WaitAllClosed waits for all WebSocket connections to be fully closed (OnClose completed).
+// WaitAllClosed waits for all WebSocket connections to close (OnClose completed)
+// and all admitted in-flight WS message handlers / async binary chunk tasks to finish.
 func (w *WebsocketServer) WaitAllClosed(timeout time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		w.connWg.Wait()
+		w.handlerWg.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		log(LogWarn, "WaitAllClosed: timeout waiting for WebSocket connections to close",
+		log(LogWarn, "WaitAllClosed: timeout waiting for WebSocket connections and handlers to close",
 			zap.Int("remaining", w.clientCount()))
 	}
 }

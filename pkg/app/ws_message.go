@@ -90,6 +90,11 @@ func (w *WebsocketServer) OnMessage(conn *gws.Conn, message *gws.Message) {
 		return
 	}
 
+	if !w.beginHandler() {
+		return
+	}
+	defer w.endHandler()
+
 	c := w.GetClient(conn)
 	if c == nil {
 		return
@@ -134,7 +139,11 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 			c.ToResponse(code.ErrorNotUserAuthToken)
 			return
 		}
+		if !w.beginHandler() {
+			return
+		}
 		err := w.app.SubmitTaskAsync(c.Context(), func(ctx context.Context) error {
+			defer w.endHandler()
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -154,6 +163,7 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 			return nil
 		})
 		if err != nil {
+			w.endHandler()
 			log(LogError, "WS OnMessage Worker Pool error",
 				zap.String("prefix", prefix),
 				zap.String("uid", clientUIDString(c)),

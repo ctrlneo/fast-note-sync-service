@@ -107,7 +107,7 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 	user.Nickname = userSelect.Nickname
 
 	log(LogInfo, "WS Authorization", zap.String("uid", user.ID), zap.String("Nickname", user.Nickname), zap.Int64("TokenID", user.TokenID))
-	userClients, userClientCount, registered := w.registerAuthenticatedClient(c, user, scope, vaults, authEpoch)
+	_, userClientCount, registered := w.registerAuthenticatedClient(c, user, scope, vaults, authEpoch)
 	if !registered {
 		log(LogWarn, "WS Authorization rejected due to concurrent token policy update or closed connection", zap.String("uid", user.ID), zap.Int64("TokenID", user.TokenID))
 		c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
@@ -116,7 +116,6 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 		}
 		return
 	}
-	c.UserClients = userClients
 
 	versionInfo := w.app.Version()
 	authData := map[string]interface{}{
@@ -190,8 +189,9 @@ func (w *WebsocketServer) ClientInfo(c *WebsocketClient, msg *WebSocketMessage) 
 	c.ToResponse(code.Success.WithData(checkVersionInfo), "ClientInfo")
 }
 
-// registerAuthenticatedClient atomically publishes the client's identity/policy and registers
-// it in w.userClients only if authEpoch is unchanged and the connection is still active.
+// registerAuthenticatedClient atomically registers the connection in w.userClients,
+// binds c.UserClients while holding w.mu, and then publishes User/TokenID/Scope/Vaults
+// so concurrent business frames never observe an authenticated User before UserClients is ready.
 func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *UserEntity, scope, vaults string, expectedEpoch uint64) (ConnStorage, int, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -202,6 +202,13 @@ func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *
 		return nil, 0, false
 	}
 
+	uid := user.ID
+	if _, ok := w.userClients[uid]; !ok {
+		w.userClients[uid] = make(ConnStorage)
+	}
+	w.userClients[uid][c.conn] = c
+	c.UserClients = w.userClients[uid]
+
 	c.infoMu.Lock()
 	c.User = user
 	c.TokenID = user.TokenID
@@ -210,11 +217,6 @@ func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *
 	c.infoMu.Unlock()
 	c.authenticated.Store(true)
 
-	uid := user.ID
-	if _, ok := w.userClients[uid]; !ok {
-		w.userClients[uid] = make(ConnStorage)
-	}
-	w.userClients[uid][c.conn] = c
 	return w.userClients[uid], len(w.userClients[uid]), true
 }
 
@@ -226,12 +228,13 @@ func (w *WebsocketServer) addUserClientIfAuthCurrent(c *WebsocketClient, expecte
 	if w.authEpoch.Load() != expectedEpoch || c.authenticated.Load() {
 		return nil, false
 	}
-	c.authenticated.Store(true)
 	uid := c.User.ID
 	if _, ok := w.userClients[uid]; !ok {
 		w.userClients[uid] = make(ConnStorage)
 	}
 	w.userClients[uid][c.conn] = c
+	c.UserClients = w.userClients[uid]
+	c.authenticated.Store(true)
 	return w.userClients[uid], true
 }
 
