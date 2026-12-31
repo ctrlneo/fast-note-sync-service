@@ -5,8 +5,10 @@ package websocket_router
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
@@ -105,31 +107,27 @@ func extractMsgMeta(data []byte) (msgCtx, vault, path string) {
 }
 
 // respondError unified error response method
-// Records error log and sends error response with Details to client
+// Records error log and sends error response to client (redacting raw internal err.Error() in release mode)
 // respondError 统一错误响应方法
-// 记录错误日志并发送包含 Details 的错误响应给客户端
+// 记录错误日志并发送错误响应给客户端（release 模式下不暴露底层内部错误原文）
 func (h *WSHandler) respondError(c *pkgapp.WebsocketClient, codeErr *code.Code, err error, method string, msg ...*pkgapp.WebSocketMessage) {
 	h.logError(c, method, err)
+
+	var cErr *code.Code
+	isCodeErr := errors.As(err, &cErr)
 
 	// 若传入了 msg，则自动提取请求元数据并附加到错误响应中。
 	if len(msg) > 0 && msg[0] != nil {
 		m := msg[0]
 		msgCtx, vault, path := extractMsgMeta(m.Data)
-		if cErr, ok := err.(*code.Code); ok {
-			enriched := cErr
-			if msgCtx != "" {
-				enriched = enriched.WithContext(msgCtx)
-			}
-			if vault != "" {
-				enriched = enriched.WithVault(vault)
-			}
-			if path != "" {
-				enriched = enriched.WithPath(path)
-			}
-			c.ToResponse(enriched, m.Type)
-			return
+		var enriched *code.Code
+		if isCodeErr {
+			enriched = cErr
+		} else if gin.Mode() == gin.ReleaseMode || err == nil {
+			enriched = codeErr
+		} else {
+			enriched = codeErr.WithDetails(err.Error())
 		}
-		enriched := codeErr.WithDetails(err.Error())
 		if msgCtx != "" {
 			enriched = enriched.WithContext(msgCtx)
 		}
@@ -144,17 +142,21 @@ func (h *WSHandler) respondError(c *pkgapp.WebsocketClient, codeErr *code.Code, 
 	}
 
 	// Original logic (backward compatible) // 原有逻辑（向后兼容）
-	if cErr, ok := err.(*code.Code); ok {
+	if isCodeErr {
 		c.ToResponse(cErr)
+		return
+	}
+	if gin.Mode() == gin.ReleaseMode || err == nil {
+		c.ToResponse(codeErr)
 		return
 	}
 	c.ToResponse(codeErr.WithDetails(err.Error()))
 }
 
 // respondErrorWithData unified error response method with data
-// Records error log and sends error response with Details and Data to client
+// Records error log and sends error response with Data to client (redacting raw internal err.Error() in release mode)
 // respondErrorWithData 带数据的统一错误响应方法
-// 记录错误日志并发送包含 Details 和 Data 的错误响应给客户端
+// 记录错误日志并发送带 Data 的错误响应给客户端（release 模式下不暴露底层内部错误原文）
 func (h *WSHandler) respondErrorWithData(c *pkgapp.WebsocketClient, codeErr *code.Code, err error, data interface{}, method string, msg ...*pkgapp.WebSocketMessage) {
 	h.logError(c, method, err)
 
@@ -177,6 +179,10 @@ func (h *WSHandler) respondErrorWithData(c *pkgapp.WebsocketClient, codeErr *cod
 	}
 
 	// Original logic (backward compatible) // 原有逻辑（向后兼容）
+	if gin.Mode() == gin.ReleaseMode || err == nil || codeErr.HaveDetails() {
+		c.ToResponse(codeErr.WithData(data))
+		return
+	}
 	c.ToResponse(codeErr.WithDetails(err.Error()).WithData(data))
 }
 

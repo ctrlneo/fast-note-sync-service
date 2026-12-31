@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,9 +112,39 @@ func (w *WebsocketServer) Upgrade() {
 	})
 }
 
+// isValidWebSocketUpgradeRequest checks RFC 6455 handshake preconditions before
+// invoking gws.Upgrader.Upgrade so non-WebSocket HTTP probes receive a generic
+// 400 response without exposing the underlying "gws:" library error string.
+func isValidWebSocketUpgradeRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodGet {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Sec-WebSocket-Version")) != "13" {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) == "" {
+		return false
+	}
+	for _, connVal := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(connVal, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Run returns the Gin handler that upgrades HTTP requests to WebSocket connections.
 func (w *WebsocketServer) Run() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if !isValidWebSocketUpgradeRequest(c.Request) {
+			c.String(http.StatusBadRequest, "WebSocket upgrade required")
+			return
+		}
 		w.Upgrade()
 		socket, err := w.up.Upgrade(c.Writer, c.Request)
 		if err != nil {

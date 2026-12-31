@@ -3,7 +3,6 @@ package mcp_router
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,25 +21,8 @@ import (
 // agent can read the current revision/content and retry, instead of parsing a prose message.
 // noteMCPError 把服务层错误返回给 MCP 客户端；条件写入冲突（452/453）以 JSON 形式返回，
 // 便于 agent 读取当前版本号/内容后重试。
-func noteMCPError(err error) *mcp.CallToolResult {
-	var appErr *code.Code
-	if errors.As(err, &appErr) {
-		payload := map[string]interface{}{
-			"code":    appErr.Code(),
-			"status":  false,
-			"message": appErr.Msg(),
-		}
-		if appErr.HaveData() {
-			payload["data"] = appErr.Data()
-		}
-		if appErr.HaveDetails() {
-			payload["details"] = strings.Join(appErr.Details(), ",")
-		}
-		if b, mErr := json.Marshal(payload); mErr == nil {
-			return mcp.NewToolResultError(string(b))
-		}
-	}
-	return mcp.NewToolResultError(err.Error())
+func noteMCPError(appContainer *app.App, tool string, err error) *mcp.CallToolResult {
+	return mcpToolError(appContainer, tool, err)
 }
 
 // mcpRevisionArg extracts the optional `revision` argument. A missing or non-numeric value
@@ -107,7 +89,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		}, pager)
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_list", err), nil
 		}
 
 		resStr := mcpListSummary("notes", pager, len(notes), total)
@@ -159,7 +141,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_get", err), nil
 		}
 
 		return mcp.NewToolResultStructured(mcpNoteOutput{
@@ -208,7 +190,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		}, false)
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(note).WithVault(vault), "NoteSyncModify")
@@ -252,7 +234,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		// 幂等重复删除未写库时不再向其他设备广播删除
@@ -302,7 +284,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(dto.NoteSyncRenameMessage{
@@ -356,7 +338,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(note).WithVault(vault), "NoteSyncModify")
@@ -397,7 +379,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_recycle_clear", err), nil
 		}
 
 		return mcp.NewToolResultStructured(mcpNoteRecycleClearOutput{
@@ -457,7 +439,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(note).WithVault(vault), "NoteSyncModify")
@@ -503,7 +485,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(note).WithVault(vault), "NoteSyncModify")
@@ -549,7 +531,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(note).WithVault(vault), "NoteSyncModify")
@@ -616,7 +598,7 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return noteMCPError(err), nil
+			return noteMCPError(appContainer, "note_mutation", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(res.Note).WithVault(vault), "NoteSyncModify")
@@ -657,12 +639,12 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 			PathHash: util.EncodeHash32(path),
 		})
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_get_backlinks", err), nil
 		}
 
 		b, err := json.Marshal(links)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_get_backlinks.marshal", err), nil
 		}
 
 		return mcp.NewToolResultStructured(mcpNoteLinksOutput{
@@ -702,12 +684,12 @@ func registerNoteTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 			PathHash: util.EncodeHash32(path),
 		})
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_get_outlinks", err), nil
 		}
 
 		b, err := json.Marshal(links)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_get_outlinks.marshal", err), nil
 		}
 
 		return mcp.NewToolResultStructured(mcpNoteLinksOutput{

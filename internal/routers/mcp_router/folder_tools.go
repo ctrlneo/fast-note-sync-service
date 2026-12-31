@@ -45,7 +45,7 @@ func registerFolderTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkga
 			PathHash: util.EncodeHash32(path),
 		})
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "folder_delete", err), nil
 		}
 
 		if wss != nil {

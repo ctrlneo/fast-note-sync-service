@@ -122,7 +122,7 @@ func (h *FileHandler) GetInfo(c *gin.Context) {
 	savePath, contentType, mtime, etag, fileName, err := fileSvc.GetContentInfo(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "FileHandler.GetContent", err)
-		response.ToResponse(code.Failed.WithDetails(err.Error()))
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -270,7 +270,7 @@ func (h *FileHandler) Get(c *gin.Context) {
 	file, err := fileSvc.Get(ctx, uid, params)
 	if err != nil {
 		h.logError(ctx, "FileHandler.Get", err)
-		response.ToResponse(code.Failed.WithDetails(err.Error()))
+		h.respondError(c, code.Failed, err)
 		return
 	}
 

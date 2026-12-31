@@ -240,7 +240,7 @@ func (h *NoteHandler) CreateOrUpdate(c *gin.Context) {
 	_, checkedNote, noteSelect, err := noteSvc.UpdateCheckWithNote(ctx, uid, checkParams)
 	if err != nil {
 		h.logError(ctx, "NoteHandler.CreateOrUpdate.NoteUpdateCheck", err)
-		response.ToResponse(code.Failed.WithDetails(err.Error()))
+		h.respondError(c, code.Failed, err)
 		return
 	}
 

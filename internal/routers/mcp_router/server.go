@@ -2,12 +2,18 @@ package mcp_router
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
+	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
+	"go.uber.org/zap"
 )
 
 func getUIDFromContext(ctx context.Context) int64 {
@@ -85,6 +91,38 @@ func checkVaultAccess(ctx context.Context, vault string) error {
 		return fmt.Errorf("vault access restricted: %s", vault)
 	}
 	return nil
+}
+
+// mcpToolError renders a service/repository error for MCP clients.
+// Structured *code.Code errors preserve their machine-readable JSON payload
+// (redacting details for internal infrastructure error codes in release mode).
+// Non-code internal errors are logged server-side and redacted in release mode.
+func mcpToolError(appContainer *app.App, tool string, err error) *mcp.CallToolResult {
+	var codeErr *code.Code
+	if errors.As(err, &codeErr) {
+		payload := map[string]interface{}{
+			"code":    codeErr.Code(),
+			"status":  false,
+			"message": codeErr.Msg(),
+		}
+		if codeErr.HaveData() {
+			payload["data"] = codeErr.Data()
+		}
+		if codeErr.HaveDetails() && !(gin.Mode() == gin.ReleaseMode && codeErr.IsInternalError()) {
+			payload["details"] = strings.Join(codeErr.Details(), ",")
+		}
+		if b, mErr := json.Marshal(payload); mErr == nil {
+			return mcp.NewToolResultError(string(b))
+		}
+		return mcp.NewToolResultError(codeErr.Msg())
+	}
+	if appContainer != nil && appContainer.Logger() != nil && err != nil {
+		appContainer.Logger().Error("mcp tool error", zap.String("tool", tool), zap.Error(err))
+	}
+	if gin.Mode() == gin.ReleaseMode || err == nil {
+		return mcp.NewToolResultError("internal server error")
+	}
+	return mcp.NewToolResultError(err.Error())
 }
 
 func NewMCPServer(appContainer *app.App, wss *pkgapp.WebsocketServer) *mcpsrv.MCPServer {

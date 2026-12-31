@@ -898,7 +898,7 @@ func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, not
 		if cObj, ok := err.(*code.Code); ok {
 			return nil, cObj
 		}
-		return nil, code.ErrorInvalidAuthToken.WithDetails(err.Error())
+		return nil, code.ErrorInvalidAuthToken
 	}
 
 	// Retrieve note directly via ID (using resource owner's UID)
@@ -1590,7 +1590,7 @@ func (s *shareService) GetSharedFile(ctx context.Context, shareToken string, fil
 		if cObj, ok := err.(*code.Code); ok {
 			return nil, "", 0, "", "", cObj
 		}
-		return nil, "", 0, "", "", code.ErrorInvalidAuthToken.WithDetails(err.Error())
+		return nil, "", 0, "", "", code.ErrorInvalidAuthToken
 	}
 
 	// 1. Get resource owner's UID
@@ -1642,7 +1642,7 @@ func (s *shareService) GetSharedFileInfo(ctx context.Context, shareToken string,
 		if cObj, ok := err.(*code.Code); ok {
 			return "", "", 0, "", "", cObj
 		}
-		return "", "", 0, "", "", code.ErrorInvalidAuthToken.WithDetails(err.Error())
+		return "", "", 0, "", "", code.ErrorInvalidAuthToken
 	}
 
 	// 1. Get resource owner's UID

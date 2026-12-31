@@ -77,11 +77,8 @@ func (h *ShareHandler) Create(c *gin.Context) {
 	// 调用服务层生成 Token (自动识别类型及解析关联资源)
 	shareRes, err := h.App.ShareService.ShareGenerate(ctx, uid, params.Vault, params.Path, params.PathHash, params.Password, params.ExpireAt)
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.Create", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -123,12 +120,8 @@ func (h *ShareHandler) NoteGet(c *gin.Context) {
 	ctx := c.Request.Context()
 	noteDTO, err := h.App.ShareService.GetSharedNote(ctx, shareToken, params.ID, params.Password)
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			h.logError(ctx, "ShareHandler.NoteGet", err)
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.NoteGet", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -168,12 +161,8 @@ func (h *ShareHandler) FileGet(c *gin.Context) {
 	savePath, contentType, mtime, etag, fileName, err := h.App.ShareService.GetSharedFileInfo(ctx, shareToken, params.ID, params.Password)
 
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			h.logError(ctx, "ShareHandler.FileGet", err)
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.FileGet", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -221,11 +210,8 @@ func (h *ShareHandler) Query(c *gin.Context) {
 
 	share, err := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.Query", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -237,7 +223,8 @@ func (h *ShareHandler) Query(c *gin.Context) {
 	// Generate Token again (since it's not stored in DB, we use the SID encryption scheme)
 	token, err := h.App.TokenManager.ShareGenerate(share.ID, uid, share.Resources)
 	if err != nil {
-		response.ToResponse(code.Failed.WithDetails(err.Error()))
+		h.logError(ctx, "ShareHandler.Query.ShareGenerate", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -314,11 +301,8 @@ func (h *ShareHandler) Cancel(c *gin.Context) {
 		if scopeStr != "" {
 			share, sErr := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
 			if sErr != nil {
-				if cObj, ok := sErr.(*code.Code); ok {
-					response.ToResponse(cObj)
-				} else {
-					response.ToResponse(code.Failed.WithDetails(sErr.Error()))
-				}
+				h.logError(ctx, "ShareHandler.Cancel.GetShareByPath", sErr)
+				h.respondError(c, code.Failed, sErr)
 				return
 			}
 			if !h.hasShareResourcePerm(c, share.ResType, true) {
@@ -333,11 +317,8 @@ func (h *ShareHandler) Cancel(c *gin.Context) {
 	}
 
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.Cancel", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -370,11 +351,8 @@ func (h *ShareHandler) UpdatePassword(c *gin.Context) {
 	if h.contextScope(c) != "" {
 		share, sErr := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
 		if sErr != nil {
-			if cObj, ok := sErr.(*code.Code); ok {
-				response.ToResponse(cObj)
-			} else {
-				response.ToResponse(code.Failed.WithDetails(sErr.Error()))
-			}
+			h.logError(ctx, "ShareHandler.UpdatePassword.GetShareByPath", sErr)
+			h.respondError(c, code.Failed, sErr)
 			return
 		}
 		if !h.hasShareResourcePerm(c, share.ResType, true) {
@@ -385,11 +363,8 @@ func (h *ShareHandler) UpdatePassword(c *gin.Context) {
 
 	err := h.App.ShareService.UpdateSharePassword(ctx, uid, params.Vault, params.Path, params.PathHash, params.Password, params.ExpireAt)
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.UpdatePassword", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -421,11 +396,8 @@ func (h *ShareHandler) CreateShortLink(c *gin.Context) {
 	if h.contextScope(c) != "" {
 		share, sErr := h.App.ShareService.GetShareByPath(ctx, uid, params.Vault, params.PathHash)
 		if sErr != nil {
-			if cObj, ok := sErr.(*code.Code); ok {
-				response.ToResponse(cObj)
-			} else {
-				response.ToResponse(code.Failed.WithDetails(sErr.Error()))
-			}
+			h.logError(ctx, "ShareHandler.CreateShortLink.GetShareByPath", sErr)
+			h.respondError(c, code.Failed, sErr)
 			return
 		}
 		if !h.hasShareResourcePerm(c, share.ResType, true) || !h.hasShareResourcesPerm(c, share.ResType, share.Resources, false) {
@@ -442,11 +414,8 @@ func (h *ShareHandler) CreateShortLink(c *gin.Context) {
 
 	shortURL, err := h.App.ShareService.CreateShortLink(ctx, uid, params.Vault, params.Path, params.PathHash, baseURL, params.URL, params.IsForce)
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.CreateShortLink", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -481,7 +450,8 @@ func (h *ShareHandler) List(c *gin.Context) {
 	vaultsStr := h.contextVaults(c)
 	items, count, err := h.App.ShareService.ListShares(ctx, uid, params.SortBy, params.SortOrder, pager, vaultsStr)
 	if err != nil {
-		response.ToResponse(code.Failed.WithDetails(err.Error()))
+		h.logError(ctx, "ShareHandler.List", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
@@ -541,11 +511,8 @@ func (h *ShareHandler) NoteSharePaths(c *gin.Context) {
 
 	paths, err := h.App.ShareService.GetActiveNotePathsByVault(ctx, uid, vault)
 	if err != nil {
-		if cObj, ok := err.(*code.Code); ok {
-			response.ToResponse(cObj)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		h.logError(ctx, "ShareHandler.NoteSharePaths", err)
+		h.respondError(c, code.Failed, err)
 		return
 	}
 

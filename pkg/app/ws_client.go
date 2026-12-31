@@ -375,7 +375,7 @@ func (c *WebsocketClient) BindAndValidMessage(msg *WebSocketMessage, obj any) (b
 		if err != nil {
 			return false, ValidErrors{&ValidError{
 				Key:     "body",
-				Message: "Protobuf decode failed: " + err.Error(),
+				Message: "Invalid protobuf message format",
 			}}
 		}
 		if !decoded {
@@ -404,7 +404,7 @@ func (c *WebsocketClient) BindAndValidWithAction(action string, data []byte, obj
 		if err != nil {
 			return false, ValidErrors{&ValidError{
 				Key:     "body",
-				Message: "Protobuf decode failed: " + err.Error(),
+				Message: "Invalid protobuf message format",
 			}}
 		}
 		if decoded {
@@ -529,7 +529,7 @@ func (c *WebsocketClient) ToResponse(code *code.Code, action ...string) {
 		Data:    code.Data(),
 	}
 
-	if code.HaveDetails() {
+	if code.HaveDetails() && !(gin.Mode() == gin.ReleaseMode && code.IsInternalError()) {
 		content.Details = strings.Join(code.Details(), ",")
 	}
 	if code.HaveVault() {

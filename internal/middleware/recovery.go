@@ -22,6 +22,16 @@ func RecoveryWithLogger(logger *zap.Logger) gin.HandlerFunc {
 				var errorMsg string
 				switch val := err.(type) {
 				case string:
+					logger.Error("Recovered from panic",
+						zap.Int("status", c.Writer.Status()),
+						zap.String("router", path),
+						zap.String("method", c.Request.Method),
+						zap.String("query", query),
+						zap.String("ip", c.ClientIP()),
+						zap.String("user-agent", c.Request.UserAgent()),
+						zap.String("panic_value", val),
+						zap.String("stack", string(debug.Stack())),
+					)
 					errorMsg = val
 				case error:
 					// Record error type errors
@@ -36,7 +46,7 @@ func RecoveryWithLogger(logger *zap.Logger) gin.HandlerFunc {
 						zap.String("request", c.Request.PostForm.Encode()),
 						zap.String("errors", c.Errors.ByType(gin.ErrorTypePrivate).String()), // Record error context
 						// 记录错误的上下文
-						zap.Error(val), // Error info
+						zap.Error(val),                            // Error info
 						zap.String("stack", string(debug.Stack())), // Error stack
 						// 错误堆栈
 					)
@@ -59,9 +69,13 @@ func RecoveryWithLogger(logger *zap.Logger) gin.HandlerFunc {
 					)
 				}
 
-				// Return unified error response
-				// 返回统一的错误响应
-				app.NewResponse(c).ToResponse(code.ErrorServerInternal.WithDetails(errorMsg))
+				// Return unified error response; never leak panic details in release mode
+				// 返回统一的错误响应；release 模式下不向客户端暴露 panic 详情
+				respErr := code.ErrorServerInternal
+				if gin.Mode() != gin.ReleaseMode && errorMsg != "" {
+					respErr = respErr.WithDetails(errorMsg)
+				}
+				app.NewResponse(c).ToResponse(respErr)
 			}
 		}()
 

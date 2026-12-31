@@ -150,7 +150,7 @@ func (r *Response) ToResponse(codeObj *code.Code) {
 		Data:    codeObj.Data(),
 	}
 
-	if codeObj.HaveDetails() {
+	if codeObj.HaveDetails() && !(gin.Mode() == gin.ReleaseMode && codeObj.IsInternalError()) {
 		content.Details = strings.Join(codeObj.Details(), ",")
 	}
 

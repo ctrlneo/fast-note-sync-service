@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	"go.uber.org/zap"
 )
 
 // GetSystemInfo retrieves system monitoring information (requires admin privileges)
@@ -59,7 +60,8 @@ func (h *AdminControlHandler) Restart(c *gin.Context) {
 
 	currentBinary, err := os.Executable()
 	if err != nil {
-		response.ToResponse(code.Failed.WithDetails("Failed to get current executable path: " + err.Error()))
+		h.App.Logger().Error("apiRouter.AdminControl.Restart.Executable err", zap.Error(err))
+		h.respondError(c, code.Failed, err)
 		return
 	}
 

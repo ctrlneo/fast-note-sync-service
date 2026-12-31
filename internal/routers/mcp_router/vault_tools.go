@@ -42,7 +42,7 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		vaults, err := vaultSvc.List(ctx, uid)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "vault_list", err), nil
 		}
 
 		// Filter vaults by token allowlist (if restricted).
@@ -90,7 +90,7 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		vault, err := vaultSvc.Get(ctx, uid, id)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "vault_get", err), nil
 		}
 
 		// Check vault access by name after fetching (ID-based lookup).
@@ -126,14 +126,14 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 			// 更新时先查出旧库名做白名单校验。
 			existing, err := vaultSvc.Get(ctx, uid, id)
 			if err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
+				return mcpToolError(appContainer, "vault_create_or_update", err), nil
 			}
 			if err := checkVaultAccess(ctx, existing.Name); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			vault, err := vaultSvc.Update(ctx, uid, id, vaultName)
 			if err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
+				return mcpToolError(appContainer, "vault_create_or_update", err), nil
 			}
 			fallback := fmt.Sprintf("Vault updated: %s (ID: %d)", vault.Name, vault.ID)
 			return mcp.NewToolResultStructured(mcpVaultMutationOutput{
@@ -149,7 +149,7 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 			}
 			vault, err := vaultSvc.Create(ctx, uid, vaultName)
 			if err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
+				return mcpToolError(appContainer, "vault_create_or_update", err), nil
 			}
 			fallback := fmt.Sprintf("Vault created: %s (ID: %d)", vault.Name, vault.ID)
 			return mcp.NewToolResultStructured(mcpVaultMutationOutput{
@@ -178,7 +178,7 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 		// 先查出库名做白名单校验。
 		existing, err := vaultSvc.Get(ctx, uid, id)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "vault_delete", err), nil
 		}
 		if err := checkVaultAccess(ctx, existing.Name); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -186,7 +186,7 @@ func registerVaultTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		err = vaultSvc.Delete(ctx, uid, id)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "vault_delete", err), nil
 		}
 
 		return mcp.NewToolResultStructured(mcpVaultMutationOutput{

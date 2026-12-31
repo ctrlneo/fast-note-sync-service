@@ -30,6 +30,21 @@ func NewHandler(a *app.App) *Handler {
 	return &Handler{App: a}
 }
 
+// respondError sends a structured code error when err wraps *code.Code; otherwise
+// it responds with fallback, omitting raw err.Error() details in release mode.
+func (h *Handler) respondError(c *gin.Context, fallback *code.Code, err error) {
+	var codeErr *code.Code
+	if errors.As(err, &codeErr) {
+		pkgapp.NewResponse(c).ToResponse(codeErr)
+		return
+	}
+	if gin.Mode() == gin.ReleaseMode || err == nil {
+		pkgapp.NewResponse(c).ToResponse(fallback)
+		return
+	}
+	pkgapp.NewResponse(c).ToResponse(fallback.WithDetails(err.Error()))
+}
+
 // respondNoteError renders a note-service error, preserving data and HTTP status
 // for structured application codes such as conditional-write conflicts (452/453).
 func (h *Handler) respondNoteError(c *gin.Context, err error) {

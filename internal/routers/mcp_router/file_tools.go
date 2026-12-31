@@ -55,7 +55,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		}, pager)
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_list", err), nil
 		}
 
 		resStr := mcpListSummary("files", pager, len(files), total)
@@ -106,7 +106,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_get_info", err), nil
 		}
 
 		resStr := fmt.Sprintf("File path: %s\nSize: %d bytes\nMtime: %d", file.Path, file.Size, file.Mtime)
@@ -144,13 +144,13 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 			PathHash: util.EncodeHash32(path),
 		})
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_read", err), nil
 		}
 		defer reader.Close()
 
 		data, err := io.ReadAll(reader)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_read", err), nil
 		}
 
 		b64 := base64.StdEncoding.EncodeToString(data)
@@ -191,7 +191,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_delete", err), nil
 		}
 
 		if !file.Unchanged {
@@ -238,7 +238,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_rename", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(dto.FileSyncRenameMessage{
@@ -290,7 +290,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_restore", err), nil
 		}
 
 		wss.BroadcastToUser(uid, code.Success.WithData(file).WithVault(vault), "FileSyncUpdate")
@@ -331,7 +331,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		})
 
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_recycle_clear", err), nil
 		}
 
 		return mcp.NewToolResultStructured(mcpFileRecycleClearOutput{
@@ -372,7 +372,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 		// Decode base64 content // 解码 Base64 内容
 		data, err := base64.StdEncoding.DecodeString(b64Content)
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to decode base64 content: %v", err)), nil
+			return mcp.NewToolResultError("failed to decode base64 content"), nil
 		}
 
 		// Get temp directory path // 获取临时目录路径
@@ -385,7 +385,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 
 		// Write data to temp file // 将数据写入临时文件
 		if err := os.WriteFile(tempPath, data, 0644); err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to write temp file: %v", err)), nil
+			return mcpToolError(appContainer, "file_write.temp_file", err), nil
 		}
 		defer os.Remove(tempPath)
 
@@ -403,7 +403,7 @@ func registerFileTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkgapp
 
 		_, fileDTO, err := fileSvc.UpdateOrCreate(ctx, uid, params, false)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "file_write", err), nil
 		}
 
 		// Broadcast WebSocket event to sync other clients // 广播 WebSocket 事件以同步其他客户端

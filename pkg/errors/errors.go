@@ -104,16 +104,23 @@ func getTraceIDFromGin(c *gin.Context) string {
 // 从 gin.Context 获取 TraceID，将错误转换为 AppError 并返回 JSON 响应
 func ErrorResponse(c *gin.Context, err error) {
 	traceID := getTraceIDFromGin(c)
+	isRelease := gin.Mode() == gin.ReleaseMode
 
 	var appErr *AppError
 	if errors.As(err, &appErr) {
-		// Already AppError, set TraceID
-		// 已经是 AppError，设置 TraceID
-		appErr.TraceID = traceID
-		if appErr.Cause != nil {
-			appErr.Details = append(appErr.Details, appErr.Cause.Error())
+		// Copy to avoid mutating the caller's AppError instance.
+		resp := *appErr
+		resp.TraceID = traceID
+		if isRelease {
+			if code.IsInternalErrorCode(resp.Code) {
+				resp.Details = nil
+			}
+		} else if resp.Cause != nil {
+			details := make([]string, len(resp.Details), len(resp.Details)+1)
+			copy(details, resp.Details)
+			resp.Details = append(details, resp.Cause.Error())
 		}
-		c.JSON(http.StatusOK, appErr)
+		c.JSON(http.StatusOK, &resp)
 		return
 	}
 
@@ -121,10 +128,14 @@ func ErrorResponse(c *gin.Context, err error) {
 	// 检查是否是 Code 类型错误
 	var codeErr *code.Code
 	if errors.As(err, &codeErr) {
+		var details []string
+		if !(isRelease && codeErr.IsInternalError()) {
+			details = codeErr.Details()
+		}
 		response := &AppError{
 			Code:      codeErr.Code(),
 			Message:   codeErr.Msg(),
-			Details:   codeErr.Details(),
+			Details:   details,
 			TraceID:   traceID,
 			Timestamp: time.Now(),
 		}
@@ -132,12 +143,16 @@ func ErrorResponse(c *gin.Context, err error) {
 		return
 	}
 
-	// Unknown error, return internal error
-	// 未知错误，返回内部错误
+	// Unknown error, return internal error without leaking raw internal error text in release mode
+	// 未知错误，在 release 模式下仅返回通用内部错误，不向客户端暴露底层错误原文
+	var details []string
+	if !isRelease && err != nil {
+		details = code.ErrorServerInternal.WithDetails(err.Error()).Details()
+	}
 	c.JSON(http.StatusOK, &AppError{
 		Code:      code.ErrorServerInternal.Code(),
 		Message:   code.ErrorServerInternal.Msg(),
-		Details:   code.ErrorServerInternal.WithDetails(err.Error()).Details(),
+		Details:   details,
 		TraceID:   traceID,
 		Timestamp: time.Now(),
 	})

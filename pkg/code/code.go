@@ -36,6 +36,32 @@ func (e *Code) HavePath() bool {
 	return e.havePath
 }
 
+// IsInternalErrorCode reports whether the numeric code represents an internal
+// infrastructure failure whose details may contain raw DB/OS/runtime errors
+// and should be redacted in release mode.
+func IsInternalErrorCode(c int) bool {
+	switch c {
+	case ErrorServerInternal.Code(),
+		ErrorDBQuery.Code(),
+		ErrorTokenGenerate.Code(),
+		ErrorFileSaveFailed.Code(),
+		ErrorFileReadFailed.Code(),
+		ErrorConfigSaveFailed.Code():
+		return true
+	default:
+		return false
+	}
+}
+
+// IsInternalError reports whether this error code represents an internal
+// infrastructure failure whose details should be redacted in release mode.
+func (e *Code) IsInternalError() bool {
+	if e == nil {
+		return false
+	}
+	return IsInternalErrorCode(e.code)
+}
+
 // WithPath returns a new Code instance containing specified path
 // WithPath 返回一个包含指定路径的新 Code 实例
 // Original object will not be modified (immutable design)

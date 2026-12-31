@@ -75,11 +75,11 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		vaultID, err := appContainer.VaultService.MustGetID(ctx, uid, vault)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_search", err), nil
 		}
 		hits, total, err := appContainer.NoteRepo.SearchHits(ctx, vaultID, uid, keyword, searchMode, false, "mtime", "desc", pageSize, (page-1)*pageSize)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_search", err), nil
 		}
 
 		out := &dto.McpNoteSearchOutput{
@@ -133,7 +133,7 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		notes, links, err := loadGraph(ctx, appContainer, vault, uid)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_graph", err), nil
 		}
 		pathByID, byHash, byBase := buildNoteIndexes(notes)
 
@@ -179,7 +179,7 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		notes, links, err := loadGraph(ctx, appContainer, vault, uid)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_graph", err), nil
 		}
 		_, byHash, byBase := buildNoteIndexes(notes)
 		linked := make(map[string]bool, len(links))
@@ -235,11 +235,11 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		vaultID, err := appContainer.VaultService.MustGetID(ctx, uid, vault)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_list_tags", err), nil
 		}
 		tags, err := appContainer.NoteTagRepo.ListByVault(ctx, vaultID, uid, prefix, scope, limit)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_list_tags", err), nil
 		}
 
 		out := &dto.McpNoteTagListOutput{
@@ -280,7 +280,7 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 			SortOrder: "desc",
 		}, pager)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_list_recent", err), nil
 		}
 
 		out := &mcpNoteListOutput{Vault: vault, Count: len(notes), Notes: make([]*dto.McpNoteNoContentDTO, 0, len(notes))}
@@ -312,11 +312,11 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		vaultID, err := appContainer.VaultService.MustGetID(ctx, uid, vault)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_list_by_prefix", err), nil
 		}
 		notes, err := appContainer.NoteRepo.ListByPathPrefix(ctx, prefix, vaultID, uid)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "note_list_by_prefix", err), nil
 		}
 		sort.Slice(notes, func(i, j int) bool { return notes[i].Path < notes[j].Path })
 
@@ -359,7 +359,7 @@ func registerSearchTools(srv *mcpsrv.MCPServer, appContainer *app.App) {
 
 		v, err := appContainer.VaultRepo.GetByName(ctx, vault, uid)
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return mcpToolError(appContainer, "vault_stats", err), nil
 		}
 		if v == nil {
 			return mcp.NewToolResultError("vault not found: " + vault), nil

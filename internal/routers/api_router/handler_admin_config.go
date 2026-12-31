@@ -1,7 +1,6 @@
 package api_router
 
 import (
-	"errors"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -442,12 +441,8 @@ func (h *AdminControlHandler) ValidateUserDatabaseConfig(c *gin.Context) {
 	}
 
 	if err := h.adminService().ValidateUserDatabaseConfig(c.Request.Context(), params); err != nil {
-		var codeErr *code.Code
-		if errors.As(err, &codeErr) {
-			response.ToResponse(codeErr)
-		} else {
-			response.ToResponse(code.Failed.WithDetails(err.Error()))
-		}
+		logger.Error("apiRouter.AdminControl.ValidateUserDatabaseConfig err", zap.Error(err))
+		h.respondError(c, code.Failed, err)
 		return
 	}
 
