@@ -187,8 +187,13 @@ func AuthenticateUserToken(c *gin.Context, secretKey string, tokenService servic
 	}
 
 	if principal.HasVaultRestriction() {
-		// Validate EVERY vault value across query, form, and JSON body to prevent parameter pollution
-		for _, targetVault := range app.RequestParamValues(c, "vault") {
+		// Validate EVERY vault value across query, form, and JSON body to prevent parameter pollution.
+		// Fail closed immediately if the request body exceeds configured size limits.
+		vaultValues, paramErr := app.RequestParamValuesChecked(c, "vault")
+		if paramErr != nil {
+			return nil, "", "", nil, code.ErrorInvalidParams.WithDetails("Request body too large")
+		}
+		for _, targetVault := range vaultValues {
 			if !principal.CanAccessVault(targetVault) {
 				return nil, "", "", nil, code.ErrorAuthTokenScopeRestricted.WithDetails("Vault access restricted: " + targetVault)
 			}

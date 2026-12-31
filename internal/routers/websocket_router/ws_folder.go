@@ -1,8 +1,6 @@
 package websocket_router
 
 import (
-	"time"
-
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
@@ -23,7 +21,7 @@ func NewFolderWSHandler(a *app.App) *FolderWSHandler {
 // FolderSync handles folder synchronization
 func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.FolderSyncRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.folder.FolderSync.BindAndValid", msg)
 		return
@@ -32,7 +30,12 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 	// 分批协议：totalBatches > 1 时归集到缓存，集齐后统一执行差量同步
 	// Batch protocol: accumulate into cache when totalBatches > 1, then run diff sync when all collected
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "folder", params.TotalBatches)
+		if params.BatchIndex < 0 || params.BatchIndex >= params.TotalBatches {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("invalid batchIndex"))
+			return
+		}
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "folder", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -46,25 +49,23 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 				zap.Int("totalBatches", params.TotalBatches))
 		}
 
-		entry.mu.Lock()
-		// 重复 BatchIndex（客户端因未收到 ack 而重传）时跳过 append/计数，只重发 ack
-		// Duplicate BatchIndex (client retransmitted after missing the ack): skip append/count, just resend the ack
-		if !entry.markBatchReceived(params.BatchIndex) {
-			for _, f := range params.Folders {
-				entry.Items = append(entry.Items, f)
-			}
-			entry.ReceivedCount++
-			for _, df := range params.DelFolders {
-				entry.DelItems = append(entry.DelItems, df)
-			}
-			for _, mf := range params.MissingFolders {
-				entry.MissingItems = append(entry.MissingItems, mf)
-			}
-			entry.UpdatedAt = time.Now()
+		batchItems := make([]interface{}, 0, len(params.Folders))
+		for _, f := range params.Folders {
+			batchItems = append(batchItems, f)
 		}
-		received := entry.ReceivedCount
-		total := entry.TotalBatches
-		entry.mu.Unlock()
+		batchDels := make([]interface{}, 0, len(params.DelFolders))
+		for _, df := range params.DelFolders {
+			batchDels = append(batchDels, df)
+		}
+		batchMissing := make([]interface{}, 0, len(params.MissingFolders))
+		for _, mf := range params.MissingFolders {
+			batchMissing = append(batchMissing, mf)
+		}
+		ready, rawItems, rawDels, rawMissing, mismatch := entry.addBatch(params.BatchIndex, params.TotalBatches, batchItems, batchDels, batchMissing)
+		if mismatch {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("mismatched totalBatches"))
+			return
+		}
 
 		// 无条件先回 BatchAck（含集齐的最后一批）：旧客户端把多出的最后一批 ack 静默丢弃
 		// （无监听者的 emit，见设计 §2.1 事实4），新客户端窗口协议靠它滑动
@@ -76,27 +77,25 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 			"batchIndex": params.BatchIndex,
 		}).WithVault(params.Vault).WithContext(params.Context), FolderSyncBatchAck)
 
-		if received < total {
-			// 未集齐：等待其余批次
-			// Not all batches received yet: wait for the rest
+		if !ready {
 			return
 		}
 
-		syncBatchDelete(params.Context, "folder")
-		allFolders := make([]dto.FolderSyncCheckRequest, 0, len(entry.Items))
-		for _, item := range entry.Items {
+		syncBatchDelete(batchCtx, "folder")
+		allFolders := make([]dto.FolderSyncCheckRequest, 0, len(rawItems))
+		for _, item := range rawItems {
 			allFolders = append(allFolders, item.(dto.FolderSyncCheckRequest))
 		}
 		params.Folders = allFolders
 
-		allDelFolders := make([]dto.FolderSyncDelFolder, 0, len(entry.DelItems))
-		for _, item := range entry.DelItems {
+		allDelFolders := make([]dto.FolderSyncDelFolder, 0, len(rawDels))
+		for _, item := range rawDels {
 			allDelFolders = append(allDelFolders, item.(dto.FolderSyncDelFolder))
 		}
 		params.DelFolders = allDelFolders
 
-		allMissingFolders := make([]dto.FolderSyncDelFolder, 0, len(entry.MissingItems))
-		for _, item := range entry.MissingItems {
+		allMissingFolders := make([]dto.FolderSyncDelFolder, 0, len(rawMissing))
+		for _, item := range rawMissing {
 			allMissingFolders = append(allMissingFolders, item.(dto.FolderSyncDelFolder))
 		}
 		params.MissingFolders = allMissingFolders
@@ -279,7 +278,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 		}
 	}
 
-	if len(cFoldersKeys) > 0 {
+	if len(cFoldersKeys) > 0 && pkgapp.VerifyPermissions(c.GetScope(), "ws", c.ClientType(), "note_w") {
 		for pathHash := range cFoldersKeys {
 			folder := cFolders[pathHash]
 
@@ -373,7 +372,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 // FolderSyncPageAck 处理客户端发来的分页下载 ACK 消息
 func (h *FolderWSHandler) FolderSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SyncPageAckRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.folder.FolderSyncPageAck.BindAndValid", msg)
 		return
@@ -392,7 +391,7 @@ func (h *FolderWSHandler) FolderSyncPageAck(c *pkgapp.WebsocketClient, msg *pkga
 // FolderModify handles folder modification/creation
 func (h *FolderWSHandler) FolderModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.FolderCreateRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.folder.FolderModify.BindAndValid", msg)
 		return
@@ -425,7 +424,7 @@ func (h *FolderWSHandler) FolderModify(c *pkgapp.WebsocketClient, msg *pkgapp.We
 // 删除
 func (h *FolderWSHandler) FolderDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.FolderDeleteRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.folder.FolderDelete.BindAndValid", msg)
 		return
@@ -462,7 +461,7 @@ func (h *FolderWSHandler) FolderDelete(c *pkgapp.WebsocketClient, msg *pkgapp.We
 // 重命名文件夹
 func (h *FolderWSHandler) FolderRename(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.FolderRenameRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.folder.FolderRename.BindAndValid", msg)
 		return

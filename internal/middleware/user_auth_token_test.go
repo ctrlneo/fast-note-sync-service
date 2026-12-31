@@ -44,6 +44,10 @@ func (s *fakeMiddlewareTokenService) Revoke(ctx context.Context, uid int64, toke
 	return errors.New("not implemented")
 }
 
+func (s *fakeMiddlewareTokenService) RevokeAllByUID(ctx context.Context, uid int64) error {
+	return errors.New("not implemented")
+}
+
 func (s *fakeMiddlewareTokenService) Rotate(ctx context.Context, uid int64, tokenID int64) (*dto.TokenCreateResponse, error) {
 	return nil, errors.New("not implemented")
 }
@@ -397,4 +401,45 @@ func TestUserAuthTokenWithConfig_ShareAllowsFileScopeAndRejectsConfigOnly(t *tes
 
 	assert.Equal(t, code.Success.Code(), runShare("p:rest c:ObsidianPlugin f:file_w").Code)
 	assert.Equal(t, code.ErrorAuthTokenScopeRestricted.Code(), runShare("p:rest c:ObsidianPlugin f:config_w").Code)
+}
+
+func TestUserAuthTokenWithConfig_RejectsOversizedMultipartBodyBeforeHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tokenSvc := &fakeMiddlewareTokenService{activeToken: &domain.AuthToken{
+		ID:          6,
+		UID:         1,
+		TokenString: "nonce-mp",
+		Status:      1,
+		Scope:       "p:rest c:ObsidianPlugin f:file_w",
+		Vaults:      "allowed",
+		IssueType:   2,
+		ExpiredAt:   time.Now().Add(time.Hour),
+	}}
+
+	handlerCalled := false
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128)
+		c.Next()
+	})
+	router.Use(UserAuthTokenWithConfig("test-secret", tokenSvc))
+	router.POST("/api/file", func(c *gin.Context) {
+		handlerCalled = true
+		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
+	})
+
+	body := "--b\r\nContent-Disposition: form-data; name=\"vault\"\r\n\r\nallowed\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\n\r\n" + strings.Repeat("A", 512) + "\r\n--b--\r\n"
+	token := newMiddlewareJWT(t, "test-secret", "nonce-mp")
+	req := httptest.NewRequest(http.MethodPost, "/api/file", strings.NewReader(body))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("x-client", "ObsidianPlugin")
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	assert.False(t, handlerCalled, "oversized multipart payload must be rejected in auth middleware before handler runs")
+	var res app.Res
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+	assert.Equal(t, code.ErrorInvalidParams.Code(), res.Code)
 }

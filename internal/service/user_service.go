@@ -427,6 +427,17 @@ func (s *userService) ChangePassword(ctx context.Context, uid int64, params *dto
 	if err != nil {
 		return code.ErrorDBQuery.WithDetails(err.Error())
 	}
+
+	// Revoke all active tokens and disconnect live WebSocket sessions so stolen
+	// credentials cannot survive a password change.
+	// 改密后立即吊销该用户所有活跃令牌并踢下线活跃 WebSocket 会话，避免泄露凭据继续有效。
+	if s.tokenService != nil {
+		if revokeErr := s.tokenService.RevokeAllByUID(ctx, uid); revokeErr != nil && s.logger != nil {
+			s.logger.Error("UserService.ChangePassword: failed to revoke active tokens",
+				zap.Int64("uid", uid),
+				zap.Error(revokeErr))
+		}
+	}
 	return nil
 }
 

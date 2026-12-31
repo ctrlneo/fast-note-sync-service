@@ -20,8 +20,9 @@ import (
 )
 
 type WebSocketMessage struct {
-	Type string `json:"type"` // Operation type, e.g., "upload", "update", "delete" // 操作类型，例如 "upload", "update", "delete"
-	Data []byte `json:"data"` // File data (only used for upload and update) // 文件数据（仅在上传和更新时使用）
+	Type       string `json:"type"` // Operation type, e.g., "upload", "update", "delete" // 操作类型，例如 "upload", "update", "delete"
+	Data       []byte `json:"data"` // File data (only used for upload and update) // 文件数据（仅在上传和更新时使用）
+	IsProtobuf bool   `json:"-"`    // True when unpacked from an inbound "pb" binary envelope
 }
 
 type ClientInfoMessage struct {
@@ -104,6 +105,7 @@ type WebsocketClient struct {
 	authMu              sync.Mutex                // Serializes Authorization handshake attempts on this connection
 	authenticated       atomic.Bool               // True once the connection has completed a single Authorization handshake
 	TokenID             int64                     // Bound Token ID // 绑定的令牌 ID
+	TokenExpiredAt      time.Time                 // Bound Token expiration timestamp (zero = no runtime expiry set)
 	Scope               string                    // Token Scope // 令牌权限范围
 	Vaults              string                    // Restrict Vaults // 限制笔记库
 	Lang                string                    // Language preference // 语言偏好
@@ -272,6 +274,21 @@ func (c *WebsocketClient) setAcceptProtobuf(accept bool) {
 	c.acceptProtobuf = accept
 }
 
+// IsTokenExpired reports whether the connection's bound token has passed its expiration time.
+func (c *WebsocketClient) IsTokenExpired() bool {
+	c.infoMu.RLock()
+	exp := c.TokenExpiredAt
+	c.infoMu.RUnlock()
+	return !exp.IsZero() && time.Now().After(exp)
+}
+
+// Close closes the underlying WebSocket connection with the given close code and reason.
+func (c *WebsocketClient) Close(closeCode uint16, reason string) {
+	if c != nil && c.conn != nil {
+		_ = c.conn.WriteClose(closeCode, []byte(reason))
+	}
+}
+
 func (c *WebsocketClient) initContext(traceID string) {
 	ctx := context.Background()
 	ctx = context.WithValue(ctx, TraceIDKey, traceID)
@@ -337,9 +354,52 @@ func (c *WebsocketClient) BindAndValid(data []byte, obj any) (bool, ValidErrors)
 	return c.BindAndValidWithAction(c.currentAction, data, obj)
 }
 
+// BindAndValidMessage decodes and validates a WebSocket message payload strictly following
+// the message's actual wire framing (msg.IsProtobuf), matching checkVaultAccess to prevent
+// JSON/Protobuf parser differentials.
+func (c *WebsocketClient) BindAndValidMessage(msg *WebSocketMessage, obj any) (bool, ValidErrors) {
+	if msg == nil {
+		return false, ValidErrors{&ValidError{
+			Key:     "body",
+			Message: "Empty message",
+		}}
+	}
+	if msg.IsProtobuf {
+		if c.Server == nil || c.Server.ProtobufDecoder == nil {
+			return false, ValidErrors{&ValidError{
+				Key:     "body",
+				Message: "Protobuf decoder unavailable",
+			}}
+		}
+		decoded, err := c.Server.ProtobufDecoder(msg.Type, msg.Data, obj)
+		if err != nil {
+			return false, ValidErrors{&ValidError{
+				Key:     "body",
+				Message: "Protobuf decode failed: " + err.Error(),
+			}}
+		}
+		if !decoded {
+			return false, ValidErrors{&ValidError{
+				Key:     "body",
+				Message: "Unsupported protobuf action: " + msg.Type,
+			}}
+		}
+		return c.validateStruct(obj)
+	}
+
+	if err := json.Unmarshal(msg.Data, obj); err != nil {
+		return false, ValidErrors{&ValidError{
+			Key:     "body",
+			Message: "Invalid message format",
+		}}
+	}
+
+	return c.validateStruct(obj)
+}
+
 // BindAndValidWithAction decodes (Protobuf or JSON) and validates a WebSocket message payload.
 func (c *WebsocketClient) BindAndValidWithAction(action string, data []byte, obj any) (bool, ValidErrors) {
-	if c.acceptsProtobuf() && c.Server.ProtobufDecoder != nil {
+	if c.acceptsProtobuf() && c.Server != nil && c.Server.ProtobufDecoder != nil {
 		decoded, err := c.Server.ProtobufDecoder(action, data, obj)
 		if err != nil {
 			return false, ValidErrors{&ValidError{
@@ -375,6 +435,9 @@ func (c *WebsocketClient) translator() ut.Translator {
 }
 
 func (c *WebsocketClient) validateStruct(obj any) (bool, ValidErrors) {
+	if c.app == nil {
+		return true, nil
+	}
 	validator := c.app.Validator()
 	if validator == nil {
 		return true, nil

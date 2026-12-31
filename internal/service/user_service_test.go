@@ -14,6 +14,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"go.uber.org/zap"
@@ -39,7 +40,9 @@ func (m *mockTokenManager) ShareParse(token string) (*pkgapp.ShareEntity, error)
 func (m *mockTokenManager) Validate(token string) error { return nil }
 func (m *mockTokenManager) GetSecretKey() string        { return "test-key" }
 
-type mockUserTokenService struct{}
+type mockUserTokenService struct {
+	revokedAllUIDs []int64
+}
 
 func (m *mockUserTokenService) Create(ctx context.Context, uid int64, params *dto.TokenIssueRequest) (*dto.TokenCreateResponse, error) {
 	return nil, errors.New("not implemented")
@@ -66,6 +69,11 @@ func (m *mockUserTokenService) Update(ctx context.Context, uid int64, tokenID in
 
 func (m *mockUserTokenService) Revoke(ctx context.Context, uid int64, tokenID int64) error {
 	return errors.New("not implemented")
+}
+
+func (m *mockUserTokenService) RevokeAllByUID(ctx context.Context, uid int64) error {
+	m.revokedAllUIDs = append(m.revokedAllUIDs, uid)
+	return nil
 }
 
 func (m *mockUserTokenService) Rotate(ctx context.Context, uid int64, tokenID int64) (*dto.TokenCreateResponse, error) {
@@ -740,4 +748,27 @@ func TestUserService_IsRegisterEnabled(t *testing.T) {
 		assert.False(t, svc.IsRegisterEnabled(context.Background()))
 		mockRepo.AssertExpectations(t)
 	})
+}
+
+func TestUserService_ChangePassword_RevokesAllActiveTokens(t *testing.T) {
+	mockRepo := new(domainmocks.MockUserRepository)
+	tokenSvc := &mockUserTokenService{}
+
+	oldHash, err := util.GeneratePasswordHash("OldPass123!")
+	assert.NoError(t, err)
+	mockRepo.On("GetByUID", mock.Anything, int64(7)).Return(&domain.User{
+		UID:      7,
+		Password: oldHash,
+	}, nil)
+	mockRepo.On("UpdatePassword", mock.Anything, mock.AnythingOfType("string"), int64(7)).Return(nil)
+
+	svc := NewUserService(mockRepo, &mockTokenManager{}, tokenSvc, zap.NewNop(), &ServiceConfig{})
+	err = svc.ChangePassword(context.Background(), 7, &dto.UserChangePasswordRequest{
+		OldPassword:     "OldPass123!",
+		Password:        "NewPass456!",
+		ConfirmPassword: "NewPass456!",
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, []int64{7}, tokenSvc.revokedAllUIDs, "ChangePassword must revoke all active tokens for uid")
+	mockRepo.AssertExpectations(t)
 }

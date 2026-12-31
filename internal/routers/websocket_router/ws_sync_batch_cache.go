@@ -21,8 +21,37 @@ type syncBatchEntry struct {
 
 	DelItems     []interface{} // 删除列表（Delete list）
 	MissingItems []interface{} // 缺失列表（Missing list）
+	completed    bool          // 防止并发重传重复触发 doXxxSync / prevents concurrent retransmit from running doXxxSync twice
 
 	UpdatedAt time.Time // 最近一次更新时间，用于 TTL 清理（Last update time for TTL cleanup）
+}
+
+// addBatch atomically validates totalBatches, deduplicates batchIndex, accumulates items,
+// and claims completion exactly once while detaching the collected slices under e.mu.
+func (e *syncBatchEntry) addBatch(batchIndex, totalBatches int, items, delItems, missingItems []interface{}) (ready bool, allItems, allDel, allMissing []interface{}, mismatch bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if totalBatches != e.TotalBatches {
+		return false, nil, nil, nil, true
+	}
+	if e.completed {
+		return false, nil, nil, nil, false
+	}
+	if !e.markBatchReceived(batchIndex) {
+		e.Items = append(e.Items, items...)
+		e.DelItems = append(e.DelItems, delItems...)
+		e.MissingItems = append(e.MissingItems, missingItems...)
+		e.ReceivedCount++
+		e.UpdatedAt = time.Now()
+	}
+	if e.ReceivedCount < e.TotalBatches {
+		return false, nil, nil, nil, false
+	}
+	e.completed = true
+	allItems, allDel, allMissing = e.Items, e.DelItems, e.MissingItems
+	e.Items, e.DelItems, e.MissingItems = nil, nil, nil
+	return true, allItems, allDel, allMissing, false
 }
 
 // markBatchReceived 检查给定 BatchIndex 是否已经收到过；若是首次收到则记录并返回 false，

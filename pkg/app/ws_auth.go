@@ -56,6 +56,7 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 	authEpoch := w.authEpoch.Load()
 
 	var scope, vaults string
+	var expiredAt time.Time
 	if w.tokenVerifyHandler != nil {
 		reqClientType := c.reqClientType
 		if reqClientType == "" && c.Ctx != nil {
@@ -73,7 +74,7 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 			reqIP = c.Ctx.ClientIP()
 		}
 
-		scope, vaults, err = w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce, reqClientType, c.ClientName(), c.ClientVersion(), reqUserAgent, reqIP)
+		scope, vaults, expiredAt, err = w.tokenVerifyHandler(c.Context(), uid, user.TokenID, user.Nonce, reqClientType, c.ClientName(), c.ClientVersion(), reqUserAgent, reqIP)
 		if err != nil {
 			log(LogError, "WS Authorization FAILD: Token verify failed", zap.Error(err))
 			if appErr, ok := err.(*code.Code); ok {
@@ -107,7 +108,7 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 	user.Nickname = userSelect.Nickname
 
 	log(LogInfo, "WS Authorization", zap.String("uid", user.ID), zap.String("Nickname", user.Nickname), zap.Int64("TokenID", user.TokenID))
-	_, userClientCount, registered := w.registerAuthenticatedClient(c, user, scope, vaults, authEpoch)
+	_, userClientCount, registered := w.registerAuthenticatedClient(c, user, scope, vaults, expiredAt, authEpoch)
 	if !registered {
 		log(LogWarn, "WS Authorization rejected due to concurrent token policy update or closed connection", zap.String("uid", user.ID), zap.Int64("TokenID", user.TokenID))
 		c.ToResponse(code.ErrorInvalidUserAuthToken, "Authorization")
@@ -152,7 +153,7 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 // ClientInfo updates client metadata and negotiates Protobuf & version check info.
 func (w *WebsocketServer) ClientInfo(c *WebsocketClient, msg *WebSocketMessage) {
 	var info ClientInfoMessage
-	if ok, errs := c.BindAndValidWithAction(msg.Type, msg.Data, &info); !ok {
+	if ok, errs := c.BindAndValidMessage(msg, &info); !ok {
 		log(LogError, "WS ClientInfo Unmarshal FAILD", zap.Error(fmt.Errorf("%s", errs.ErrorsToString())))
 		c.ToResponse(code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()))
 		return
@@ -194,7 +195,7 @@ func (w *WebsocketServer) ClientInfo(c *WebsocketClient, msg *WebSocketMessage) 
 // registerAuthenticatedClient atomically registers the connection in w.userClients,
 // binds c.UserClients while holding w.mu, and then publishes User/TokenID/Scope/Vaults
 // so concurrent business frames never observe an authenticated User before UserClients is ready.
-func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *UserEntity, scope, vaults string, expectedEpoch uint64) (ConnStorage, int, bool) {
+func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *UserEntity, scope, vaults string, expiredAt time.Time, expectedEpoch uint64) (ConnStorage, int, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.authEpoch.Load() != expectedEpoch || c.authenticated.Load() {
@@ -214,6 +215,7 @@ func (w *WebsocketServer) registerAuthenticatedClient(c *WebsocketClient, user *
 	c.infoMu.Lock()
 	c.User = user
 	c.TokenID = user.TokenID
+	c.TokenExpiredAt = expiredAt
 	c.Scope = scope
 	c.Vaults = vaults
 	c.infoMu.Unlock()
@@ -326,6 +328,28 @@ func (w *WebsocketServer) KickToken(uid int64, tokenID int64) {
 		log(LogInfo, "WS KickToken", zap.Int64("uid", uid), zap.Int64("tokenID", tokenID))
 		if client.conn != nil {
 			_ = client.conn.WriteClose(1000, []byte("TokenRotatedOrRevoked"))
+		}
+	}
+}
+
+// KickUser closes all active WebSocket connections for the given user (e.g. after password change).
+func (w *WebsocketServer) KickUser(uid int64) {
+	w.mu.Lock()
+	w.authEpoch.Add(1)
+	uidStr := strconv.FormatInt(uid, 10)
+	var toKick []*WebsocketClient
+	if clients, ok := w.userClients[uidStr]; ok {
+		for _, client := range clients {
+			client.kicked.Store(true)
+			toKick = append(toKick, client)
+		}
+	}
+	w.mu.Unlock()
+
+	for _, client := range toKick {
+		log(LogInfo, "WS KickUser", zap.Int64("uid", uid), zap.Int64("tokenID", client.TokenID))
+		if client.conn != nil {
+			_ = client.conn.WriteClose(1000, []byte("UserSessionsRevoked"))
 		}
 	}
 }

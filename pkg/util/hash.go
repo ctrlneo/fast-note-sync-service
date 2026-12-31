@@ -3,6 +3,8 @@ package util
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"io"
+	"os"
 	"strconv"
 	"unicode/utf16"
 )
@@ -70,4 +72,59 @@ func EncodeHash32Bytes(data []byte) string {
 		}
 	}
 	return strconv.Itoa(int(hash))
+}
+
+// EncodeHash32File computes the exact same 32-bit hash as EncodeHash32Bytes
+// without loading the entire file into memory.
+// EncodeHash32File 使用流式读取计算与 EncodeHash32Bytes 完全一致的 32 位哈希，避免整文件加载入内存。
+func EncodeHash32File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := info.Size()
+
+	var hash int32 = 0
+	buf := make([]byte, 32*1024)
+	hashN := func(n int64) error {
+		rem := n
+		for rem > 0 {
+			toRead := int64(len(buf))
+			if rem < toRead {
+				toRead = rem
+			}
+			nr, rerr := io.ReadFull(f, buf[:toRead])
+			for i := 0; i < nr; i++ {
+				hash = (hash << 5) - hash + int32(buf[i])
+			}
+			rem -= int64(nr)
+			if rerr != nil {
+				return rerr
+			}
+		}
+		return nil
+	}
+
+	if size <= FileHashThreshold {
+		if err := hashN(size); err != nil {
+			return "", err
+		}
+	} else {
+		if err := hashN(FileHashSliceSize); err != nil {
+			return "", err
+		}
+		if _, err := f.Seek(size-FileHashSliceSize, io.SeekStart); err != nil {
+			return "", err
+		}
+		if err := hashN(FileHashSliceSize); err != nil {
+			return "", err
+		}
+	}
+	return strconv.Itoa(int(hash)), nil
 }

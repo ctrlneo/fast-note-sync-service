@@ -42,6 +42,23 @@ func checkAuth(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, logger i
 		c.ToResponse(code.ErrorNotUserAuthToken)
 		return false
 	}
+	if c.IsKicked() {
+		logger.Warn("WS Connection kicked due to revoked/rotated session",
+			zap.String("msgType", msg.Type),
+			zap.String("uid", clientLogUID(c)),
+			zap.String("traceId", c.TraceID))
+		c.ToResponse(code.ErrorInvalidUserAuthToken)
+		return false
+	}
+	if c.IsTokenExpired() {
+		logger.Warn("WS Token expired during active session",
+			zap.String("msgType", msg.Type),
+			zap.String("uid", clientLogUID(c)),
+			zap.String("traceId", c.TraceID))
+		c.ToResponse(code.ErrorTokenExpired)
+		c.Close(1000, "TokenExpired")
+		return false
+	}
 	return true
 }
 
@@ -66,7 +83,7 @@ func checkVaultAccess(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage, l
 	}
 
 	var targetVault string
-	if c.UseProtobuf() {
+	if msg.IsProtobuf {
 		v, hasVault, err := ExtractVaultFromProtobuf(msg.Type, msg.Data)
 		if err != nil {
 			logger.Warn("WS OnMessage Protobuf Vault Parse Failed",

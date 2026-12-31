@@ -139,6 +139,19 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 			c.ToResponse(code.ErrorNotUserAuthToken)
 			return
 		}
+		if c.IsKicked() {
+			log(LogWarn, "WS OnMessage Binary Kicked", zap.String("prefix", prefix), zap.String("uid", clientUIDString(c)))
+			c.ToResponse(code.ErrorInvalidUserAuthToken)
+			return
+		}
+		if c.IsTokenExpired() {
+			log(LogWarn, "WS OnMessage Binary Token Expired", zap.String("prefix", prefix), zap.String("uid", clientUIDString(c)))
+			c.ToResponse(code.ErrorTokenExpired)
+			if c.conn != nil {
+				_ = c.conn.WriteClose(1000, []byte("TokenExpired"))
+			}
+			return
+		}
 		if !w.beginHandler() {
 			return
 		}
@@ -156,6 +169,17 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 			p := c.Principal()
 			if !p.IsAuthenticated() {
 				c.ToResponse(code.ErrorNotUserAuthToken)
+				return nil
+			}
+			if c.IsKicked() {
+				c.ToResponse(code.ErrorInvalidUserAuthToken)
+				return nil
+			}
+			if c.IsTokenExpired() {
+				c.ToResponse(code.ErrorTokenExpired)
+				if c.conn != nil {
+					_ = c.conn.WriteClose(1000, []byte("TokenExpired"))
+				}
 				return nil
 			}
 			if !p.Can("ws", "file_w") {
@@ -192,8 +216,9 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 			return
 		}
 		msg := WebSocketMessage{
-			Type: action,
-			Data: innerPayload,
+			Type:       action,
+			Data:       innerPayload,
+			IsProtobuf: true,
 		}
 		w.dispatchMessage(c, &msg, "WS Unknown Message (Protobuf)")
 		return

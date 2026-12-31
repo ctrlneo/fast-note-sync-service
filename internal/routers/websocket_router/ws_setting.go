@@ -1,8 +1,6 @@
 package websocket_router
 
 import (
-	"time"
-
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
@@ -33,7 +31,7 @@ func NewSettingWSHandler(a *app.App) *SettingWSHandler {
 // SettingModify 处理配置修改消息
 func (h *SettingWSHandler) SettingModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SettingModifyOrCreateRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingModify.BindAndValid", msg)
 		return
@@ -113,7 +111,7 @@ func (h *SettingWSHandler) SettingModify(c *pkgapp.WebsocketClient, msg *pkgapp.
 // SettingModifyCheck 检查配置修改必要性
 func (h *SettingWSHandler) SettingModifyCheck(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SettingUpdateCheckRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingModifyCheck.BindAndValid", msg)
 		return
@@ -169,7 +167,7 @@ func (h *SettingWSHandler) SettingModifyCheck(c *pkgapp.WebsocketClient, msg *pk
 // SettingDelete 处理配置删除消息
 func (h *SettingWSHandler) SettingDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SettingDeleteRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingDelete.BindAndValid", msg)
 		return
@@ -213,7 +211,7 @@ func (h *SettingWSHandler) SettingDelete(c *pkgapp.WebsocketClient, msg *pkgapp.
 // SettingSync 处理配置同步消息
 func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SettingSyncRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingSync.BindAndValid", msg)
 		return
@@ -222,7 +220,12 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 	// 分批协议快速路径：totalBatches <= 1 时直接执行，无需缓存归集
 	// Fast path: totalBatches <= 1 means single batch, skip cache accumulation
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "setting", params.TotalBatches)
+		if params.BatchIndex < 0 || params.BatchIndex >= params.TotalBatches {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("invalid batchIndex"))
+			return
+		}
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "setting", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -236,25 +239,23 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 				zap.Int("totalBatches", params.TotalBatches))
 		}
 
-		entry.mu.Lock()
-		// 重复 BatchIndex（客户端因未收到 ack 而重传）时跳过 append/计数，只重发 ack
-		// Duplicate BatchIndex (client retransmitted after missing the ack): skip append/count, just resend the ack
-		if !entry.markBatchReceived(params.BatchIndex) {
-			for _, s := range params.Settings {
-				entry.Items = append(entry.Items, s)
-			}
-			entry.ReceivedCount++
-			for _, ds := range params.DelSettings {
-				entry.DelItems = append(entry.DelItems, ds)
-			}
-			for _, ms := range params.MissingSettings {
-				entry.MissingItems = append(entry.MissingItems, ms)
-			}
-			entry.UpdatedAt = time.Now()
+		batchItems := make([]interface{}, 0, len(params.Settings))
+		for _, s := range params.Settings {
+			batchItems = append(batchItems, s)
 		}
-		received := entry.ReceivedCount
-		total := entry.TotalBatches
-		entry.mu.Unlock()
+		batchDels := make([]interface{}, 0, len(params.DelSettings))
+		for _, ds := range params.DelSettings {
+			batchDels = append(batchDels, ds)
+		}
+		batchMissing := make([]interface{}, 0, len(params.MissingSettings))
+		for _, ms := range params.MissingSettings {
+			batchMissing = append(batchMissing, ms)
+		}
+		ready, rawItems, rawDels, rawMissing, mismatch := entry.addBatch(params.BatchIndex, params.TotalBatches, batchItems, batchDels, batchMissing)
+		if mismatch {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("mismatched totalBatches"))
+			return
+		}
 
 		// 无条件先回 BatchAck（含集齐的最后一批）：旧客户端把多出的最后一批 ack 静默丢弃
 		// （无监听者的 emit，见设计 §2.1 事实4），新客户端窗口协议靠它滑动
@@ -266,29 +267,26 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 			"batchIndex": params.BatchIndex,
 		}).WithVault(params.Vault).WithContext(params.Context), SettingSyncBatchAck)
 
-		if received < total {
-			// 未集齐：等待其余批次
-			// Not all batches received yet: wait for the rest
+		if !ready {
 			return
 		}
 
-		// 全部批次到达：从缓存中提取数据，清理缓存，执行差量比对
-		// All batches received: extract from cache, delete cache, run differential sync
-		syncBatchDelete(params.Context, "setting")
-		allSettings := make([]dto.SettingSyncCheckRequest, 0, len(entry.Items))
-		for _, item := range entry.Items {
+		// 全部批次到达：清理缓存并消费锁内切出的切片，执行差量比对
+		syncBatchDelete(batchCtx, "setting")
+		allSettings := make([]dto.SettingSyncCheckRequest, 0, len(rawItems))
+		for _, item := range rawItems {
 			allSettings = append(allSettings, item.(dto.SettingSyncCheckRequest))
 		}
 		params.Settings = allSettings
 
-		allDelSettings := make([]dto.SettingSyncDelSetting, 0, len(entry.DelItems))
-		for _, item := range entry.DelItems {
+		allDelSettings := make([]dto.SettingSyncDelSetting, 0, len(rawDels))
+		for _, item := range rawDels {
 			allDelSettings = append(allDelSettings, item.(dto.SettingSyncDelSetting))
 		}
 		params.DelSettings = allDelSettings
 
-		allMissingSettings := make([]dto.SettingSyncDelSetting, 0, len(entry.MissingItems))
-		for _, item := range entry.MissingItems {
+		allMissingSettings := make([]dto.SettingSyncDelSetting, 0, len(rawMissing))
+		for _, item := range rawMissing {
 			allMissingSettings = append(allMissingSettings, item.(dto.SettingSyncDelSetting))
 		}
 		params.MissingSettings = allMissingSettings
@@ -645,7 +643,7 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 // SettingSyncPageAck 处理客户端发来的分页下载 ACK 消息
 func (h *SettingWSHandler) SettingSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SyncPageAckRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingSyncPageAck.BindAndValid", msg)
 		return
@@ -665,7 +663,7 @@ func (h *SettingWSHandler) SettingSyncPageAck(c *pkgapp.WebsocketClient, msg *pk
 // SettingClear 处理清理所有配置消息
 func (h *SettingWSHandler) SettingClear(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SettingClearRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingClear.BindAndValid", msg)
 		return
@@ -690,7 +688,7 @@ func (h *SettingWSHandler) SettingClear(c *pkgapp.WebsocketClient, msg *pkgapp.W
 // SettingRePush 处理配置缺失请求拉取
 func (h *SettingWSHandler) SettingRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SettingGetRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingRePush.BindAndValid", msg)
 		return

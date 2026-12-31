@@ -256,7 +256,11 @@ func (a *App) SetWSS(wss *pkgapp.WebsocketServer) {
 	if a.wss != nil && a.Services != nil && a.Services.TokenService != nil {
 		a.Services.TokenService.SetSyncHandler(func(uid int64, tokenID int64, scope string, kick bool) {
 			if kick {
-				a.wss.KickToken(uid, tokenID)
+				if tokenID == 0 {
+					a.wss.KickUser(uid)
+				} else {
+					a.wss.KickToken(uid, tokenID)
+				}
 			} else {
 				a.wss.UpdateTokenScope(uid, tokenID, scope)
 			}

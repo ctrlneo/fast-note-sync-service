@@ -9,6 +9,7 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/workerpool"
+	"github.com/lxzan/gws"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
 )
@@ -85,7 +86,7 @@ func TestShouldReceiveBroadcast_EnforcesVaultAndReadScope(t *testing.T) {
 	// so it can never remain in User 1's broadcast pool under User 2's credentials.
 	user2 := &UserEntity{UID: 2, TokenID: 99}
 	user2.ID = "2"
-	_, _, reauthOK := wss.registerAuthenticatedClient(inFlightClient, user2, "", "", wss.authEpoch.Load())
+	_, _, reauthOK := wss.registerAuthenticatedClient(inFlightClient, user2, "", "", time.Time{}, wss.authEpoch.Load())
 	assert.False(t, reauthOK, "re-authentication on an already authenticated connection must fail")
 	assert.Equal(t, int64(1), inFlightClient.Principal().UID)
 	assert.Empty(t, wss.userClients["2"])
@@ -101,7 +102,7 @@ func TestWebsocketClient_RegisterAuthenticatedClient_AtomicAndSingleShot(t *test
 
 	userA := &UserEntity{UID: 10, TokenID: 100}
 	userA.ID = "10"
-	_, count, ok := wss.registerAuthenticatedClient(client, userA, "p:ws f:note_r", "vault-a", wss.authEpoch.Load())
+	_, count, ok := wss.registerAuthenticatedClient(client, userA, "p:ws f:note_r", "vault-a", time.Time{}, wss.authEpoch.Load())
 	assert.True(t, ok)
 	assert.Equal(t, 1, count)
 	assert.Equal(t, int64(10), client.Principal().UID)
@@ -110,7 +111,7 @@ func TestWebsocketClient_RegisterAuthenticatedClient_AtomicAndSingleShot(t *test
 	// Second attempt on same connection must fail and leave userA's policy untouched.
 	userB := &UserEntity{UID: 20, TokenID: 200}
 	userB.ID = "20"
-	_, _, ok = wss.registerAuthenticatedClient(client, userB, "", "", wss.authEpoch.Load())
+	_, _, ok = wss.registerAuthenticatedClient(client, userB, "", "", time.Time{}, wss.authEpoch.Load())
 	assert.False(t, ok)
 	assert.Equal(t, int64(10), client.Principal().UID)
 	assert.Equal(t, "vault-a", client.Principal().Vaults)
@@ -120,7 +121,7 @@ func TestWebsocketClient_RegisterAuthenticatedClient_AtomicAndSingleShot(t *test
 	closedClient := &WebsocketClient{}
 	closedClient.initContext("trace-closed")
 	closedClient.cancelContext()
-	_, _, ok = wss.registerAuthenticatedClient(closedClient, userB, "", "", wss.authEpoch.Load())
+	_, _, ok = wss.registerAuthenticatedClient(closedClient, userB, "", "", time.Time{}, wss.authEpoch.Load())
 	assert.False(t, ok)
 }
 
@@ -140,7 +141,7 @@ func TestWebsocketClient_ConcurrentAuthAndFirstBusinessFrame(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _, ok := wss.registerAuthenticatedClient(client, user, "p:ws f:note_rw", "vault-a", wss.authEpoch.Load())
+		_, _, ok := wss.registerAuthenticatedClient(client, user, "p:ws f:note_rw", "vault-a", time.Time{}, wss.authEpoch.Load())
 		assert.True(t, ok)
 	}()
 	go func() {
@@ -243,4 +244,33 @@ func TestWebsocketServer_QueuedBinaryChunkCancelledBeforeExecStillDrains(t *test
 	wss.WaitAllClosed(2 * time.Second)
 	assert.Less(t, time.Since(start), time.Second, "WaitAllClosed must return promptly without leaking handlerWg")
 	assert.False(t, handlerRan.Load(), "cancelled connection chunk must not execute business handler")
+}
+
+func TestWebsocketServer_KickUserAndTokenExpiryBlockSyncAndBroadcast(t *testing.T) {
+	wss := NewWebsocketServer(WSConfig{}, &stubWSAppContainer{})
+
+	user := &UserEntity{UID: 9}
+	user.ID = "9"
+	c1 := &WebsocketClient{User: user, TokenID: 101, Scope: "p:ws c:* f:*"}
+	c2 := &WebsocketClient{User: user, TokenID: 102, Scope: "p:ws c:* f:*"}
+	wss.userClients["9"] = ConnStorage{
+		new(gws.Conn): c1,
+		new(gws.Conn): c2,
+	}
+	epochBefore := wss.authEpoch.Load()
+
+	wss.KickUser(9)
+	assert.Greater(t, wss.authEpoch.Load(), epochBefore, "KickUser must bump authEpoch")
+	assert.True(t, c1.IsKicked())
+	assert.True(t, c2.IsKicked())
+	assert.False(t, shouldReceiveBroadcast(c1, "main", "NoteSyncModify"))
+
+	expired := &WebsocketClient{
+		User:           user,
+		TokenID:        103,
+		TokenExpiredAt: time.Now().Add(-time.Second),
+		Scope:          "p:ws c:* f:*",
+	}
+	assert.True(t, expired.IsTokenExpired())
+	assert.False(t, shouldReceiveBroadcast(expired, "main", "NoteSyncModify"))
 }

@@ -202,6 +202,14 @@ func extractBoundVaultField(obj interface{}) string {
 // (with case-insensitive key matching on query/JSON) without consuming the request body stream.
 // RequestParamValues 从 Query、Form 和 JSON Body 提取指定键的全部非空值（不消费请求体），用于防参数污染校验。
 func RequestParamValues(c *gin.Context, key string) []string {
+	values, _ := RequestParamValuesChecked(c, key)
+	return values
+}
+
+// RequestParamValuesChecked behaves like RequestParamValues but also returns an error when
+// parsing the request body fails due to size limits (http.MaxBytesError), allowing auth
+// middleware to fail closed immediately on oversized multipart/form/JSON payloads.
+func RequestParamValuesChecked(c *gin.Context, key string) ([]string, error) {
 	var values []string
 	seen := make(map[string]struct{})
 	add := func(v string) {
@@ -225,7 +233,23 @@ func RequestParamValues(c *gin.Context, key string) []string {
 	}
 
 	ct := c.ContentType()
-	if strings.Contains(ct, "application/x-www-form-urlencoded") || strings.Contains(ct, "multipart/form-data") {
+	if c.Request != nil && strings.Contains(ct, "multipart/form-data") {
+		if err := c.Request.ParseMultipartForm(32 << 20); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				return nil, err
+			}
+		}
+		if v := c.PostForm(key); v != "" {
+			add(v)
+		}
+	} else if c.Request != nil && strings.Contains(ct, "application/x-www-form-urlencoded") {
+		if err := c.Request.ParseForm(); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				return nil, err
+			}
+		}
 		if v := c.PostForm(key); v != "" {
 			add(v)
 		}
@@ -234,13 +258,18 @@ func RequestParamValues(c *gin.Context, key string) []string {
 	if c.Request != nil && strings.Contains(ct, "application/json") && c.Request.Body != nil {
 		origBody := c.Request.Body
 		bodyBytes, err := io.ReadAll(io.LimitReader(origBody, MaxJSONBodyBytes+1))
-		if err == nil {
+		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				return nil, err
+			}
+		} else {
 			if int64(len(bodyBytes)) > MaxJSONBodyBytes {
 				// Fail-closed: replace the body with an oversized reader so downstream
 				// binding refuses the payload instead of bypassing vault inspection.
 				_ = origBody.Close()
 				c.Request.Body = &oversizedBodyReader{limit: MaxJSONBodyBytes}
-				return values
+				return nil, &http.MaxBytesError{Limit: MaxJSONBodyBytes}
 			}
 			c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 			var bodyObj map[string]interface{}
@@ -264,7 +293,7 @@ func RequestParamValues(c *gin.Context, key string) []string {
 		}
 	}
 
-	return values
+	return values, nil
 }
 
 // RequestParam extracts the specified parameter from the request without consuming or breaking the request body stream.

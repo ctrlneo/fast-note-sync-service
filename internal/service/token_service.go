@@ -30,6 +30,8 @@ type TokenService interface {
 	Update(ctx context.Context, uid int64, tokenID int64, params *dto.TokenUpdateRequest) error
 	// Revoke revokes a token
 	Revoke(ctx context.Context, uid int64, tokenID int64) error
+	// RevokeAllByUID revokes all active tokens for a user and kicks live WS sessions
+	RevokeAllByUID(ctx context.Context, uid int64) error
 	// Rotate rotates a token (generates new JWT and invalidates old ones)
 	Rotate(ctx context.Context, uid int64, tokenID int64) (*dto.TokenCreateResponse, error)
 	// RotateForLogin rotates a login token for webgui
@@ -311,6 +313,17 @@ func (s *tokenService) Revoke(ctx context.Context, uid int64, tokenID int64) err
 	// Trigger sync hook (scope empty means revoked/no permission)
 	if s.SyncHandler != nil {
 		s.SyncHandler(uid, tokenID, "", true)
+	}
+	return nil
+}
+
+func (s *tokenService) RevokeAllByUID(ctx context.Context, uid int64) error {
+	if err := s.tokenRepo.RevokeAllByUID(ctx, uid); err != nil {
+		return code.ErrorDBQuery.WithDetails(err.Error())
+	}
+	// Kick all live WebSocket connections belonging to this user (tokenID=0 signals user-wide kick)
+	if s.SyncHandler != nil {
+		s.SyncHandler(uid, 0, "", true)
 	}
 	return nil
 }

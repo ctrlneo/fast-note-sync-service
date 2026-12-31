@@ -70,7 +70,7 @@ func vaultString(v any) string {
 // to receive a broadcast for the given vault and action, enforcing both Vaults
 // allowlist and resource read permissions.
 func shouldReceiveBroadcast(uc *WebsocketClient, vault string, action string) bool {
-	if uc == nil || uc.IsKicked() {
+	if uc == nil || uc.IsKicked() || uc.IsTokenExpired() {
 		return false
 	}
 	p := uc.Principal()

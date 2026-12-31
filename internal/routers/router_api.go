@@ -12,6 +12,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/middleware"
 	"github.com/haierkeys/fast-note-sync-service/internal/routers/api_router"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
 func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.WebsocketServer, uni *ut.UniversalTranslator) {
@@ -92,7 +93,27 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 
 		// Auth routing group (authentication required)
 		// 需要认证的路由组
+		const minFileUploadBytes int64 = 64 << 20
+		maxFileUploadBytes := util.ParseSize(cfg.App.WebSocketReadMaxPayloadSize, minFileUploadBytes)
+		if maxFileUploadBytes < minFileUploadBytes {
+			maxFileUploadBytes = minFileUploadBytes
+		}
 		auth := api.Group("/")
+		// Enforce body size caps BEFORE UserAuthTokenWithConfig so restricted-vault tokens
+		// cannot trigger unbounded ParseMultipartForm inside the auth middleware.
+		auth.Use(func(c *gin.Context) {
+			if c.Request != nil && c.Request.Body != nil {
+				if c.Request.Method == http.MethodPost && c.Request.URL.Path == "/api/file" {
+					c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxFileUploadBytes+(2<<20))
+				} else {
+					ct := c.ContentType()
+					if strings.Contains(ct, "multipart/form-data") || strings.Contains(ct, "application/x-www-form-urlencoded") {
+						c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, pkgapp.MaxJSONBodyBytes)
+					}
+				}
+			}
+			c.Next()
+		})
 		auth.Use(middleware.UserAuthTokenWithConfig(cfg.Security.AuthTokenKey, appContainer.TokenService))
 		{
 			// Create share

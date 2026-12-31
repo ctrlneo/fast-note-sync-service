@@ -478,6 +478,16 @@ func (h *FileHandler) Rename(c *gin.Context) {
 // @Router /api/file [post]
 func (h *FileHandler) Upload(c *gin.Context) {
 	response := pkgapp.NewResponse(c)
+
+	// Cap multipart upload body size at application layer (minimum 64 MiB + 2 MiB framing overhead,
+	// scaling up if ws-read-max-payload-size is configured larger).
+	const minUploadBytes int64 = 64 << 20
+	maxUploadBytes := util.ParseSize(h.App.Config().App.WebSocketReadMaxPayloadSize, minUploadBytes)
+	if maxUploadBytes < minUploadBytes {
+		maxUploadBytes = minUploadBytes
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes+(2<<20))
+
 	input := &dto.FileUploadRequest{}
 
 	// Parameter binding and validation
@@ -498,6 +508,11 @@ func (h *FileHandler) Upload(c *gin.Context) {
 		return
 	}
 
+	if !util.ValidateSafeRelPath(input.Path) {
+		response.ToResponse(code.ErrorInvalidPath)
+		return
+	}
+
 	// Calculate PathHash
 	if input.PathHash == "" {
 		input.PathHash = util.EncodeHash32(input.Path)
@@ -507,6 +522,10 @@ func (h *FileHandler) Upload(c *gin.Context) {
 	file, err := c.FormFile("file")
 	if err != nil {
 		response.ToResponse(code.ErrorInvalidParams.WithDetails("file is required"))
+		return
+	}
+	if file.Size > maxUploadBytes {
+		response.ToResponse(code.ErrorInvalidParams.WithDetails("file exceeds maximum upload size"))
 		return
 	}
 
@@ -536,11 +555,11 @@ func (h *FileHandler) Upload(c *gin.Context) {
 	}
 	defer os.Remove(tempPath) // Clean up temp file
 
-	// Read file to calculate hash
-	data, err := os.ReadFile(tempPath)
+	// Stream-hash temp file in O(1) memory instead of loading the entire file into RAM
+	contentHash, err := util.EncodeHash32File(tempPath)
 	if err != nil {
-		h.logError(c.Request.Context(), "FileHandler.Upload.ReadFile", err)
-		response.ToResponse(code.Failed.WithDetails("failed to read temp file"))
+		h.logError(c.Request.Context(), "FileHandler.Upload.EncodeHash32File", err)
+		response.ToResponse(code.Failed.WithDetails("failed to hash temp file"))
 		return
 	}
 
@@ -549,7 +568,7 @@ func (h *FileHandler) Upload(c *gin.Context) {
 		Vault:       input.Vault,
 		Path:        input.Path,
 		PathHash:    input.PathHash,
-		ContentHash: util.EncodeHash32Bytes(data),
+		ContentHash: contentHash,
 		SavePath:    tempPath,
 		Size:        file.Size,
 		Ctime:       ctime,

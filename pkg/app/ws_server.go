@@ -45,7 +45,7 @@ type WebsocketServer struct {
 	noAuthHandlers     map[string]func(*WebsocketClient, *WebSocketMessage)
 	interceptors       []func(*WebsocketClient, *WebSocketMessage) bool
 	userVerifyHandler  func(*WebsocketClient, int64) (*UserSelectEntity, error)
-	tokenVerifyHandler func(ctx context.Context, uid int64, tokenID int64, nonce string, reqClientType, reqClientName, reqClientVersion, reqUserAgent, reqIP string) (string, string, error)
+	tokenVerifyHandler func(ctx context.Context, uid int64, tokenID int64, nonce string, reqClientType, reqClientName, reqClientVersion, reqUserAgent, reqIP string) (string, string, time.Time, error)
 	binaryHandlers     map[string]func(*WebsocketClient, []byte)
 	clients            ConnStorage
 	userClients        map[string]ConnStorage
@@ -199,7 +199,7 @@ func (w *WebsocketServer) UseUserVerify(handler func(*WebsocketClient, int64) (*
 	w.userVerifyHandler = handler
 }
 
-func (w *WebsocketServer) UseTokenVerify(handler func(ctx context.Context, uid int64, tokenID int64, nonce string, reqClientType, reqClientName, reqClientVersion, reqUserAgent, reqIP string) (string, string, error)) {
+func (w *WebsocketServer) UseTokenVerify(handler func(ctx context.Context, uid int64, tokenID int64, nonce string, reqClientType, reqClientName, reqClientVersion, reqUserAgent, reqIP string) (string, string, time.Time, error)) {
 	w.tokenVerifyHandler = handler
 }
 

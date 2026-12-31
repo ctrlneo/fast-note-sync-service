@@ -58,7 +58,7 @@ func NewNoteWSHandler(a *app.App) *NoteWSHandler {
 func (h *NoteWSHandler) NoteModify(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.NoteModifyOrCreateRequest{}
 
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteModify.BindAndValid", msg)
 		return
@@ -539,7 +539,7 @@ func (h *NoteWSHandler) NoteModifyCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 
 	params := &dto.NoteUpdateCheckRequest{}
 
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteModifyCheck.BindAndValid", msg)
 		return
@@ -621,7 +621,7 @@ func (h *NoteWSHandler) NoteModifyCheck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 func (h *NoteWSHandler) NoteDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.NoteDeleteRequest{}
 
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteDelete.BindAndValid", msg)
 		return
@@ -696,7 +696,7 @@ func (h *NoteWSHandler) NoteDelete(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 //   - 无
 func (h *NoteWSHandler) NoteRename(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.NoteRenameRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteRename.BindAndValid", msg)
 		return
@@ -752,7 +752,7 @@ func (h *NoteWSHandler) NoteRename(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 
 func (h *NoteWSHandler) NoteRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.NoteGetRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteReceiveMissing.BindAndValid", msg)
 		return
@@ -796,7 +796,7 @@ func (h *NoteWSHandler) NoteRePush(c *pkgapp.WebsocketClient, msg *pkgapp.WebSoc
 func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.NoteSyncRequest{}
 
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteSync.BindAndValid", msg)
 		return
@@ -805,7 +805,12 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 	// 分批协议快速路径：totalBatches <= 1 时直接执行，无需缓存归集
 	// Fast path: totalBatches <= 1 means single batch, skip cache accumulation
 	if params.TotalBatches > 1 {
-		entry, created := syncBatchGetOrCreate(params.Context, "note", params.TotalBatches)
+		if params.BatchIndex < 0 || params.BatchIndex >= params.TotalBatches {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("invalid batchIndex"))
+			return
+		}
+		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
+		entry, created := syncBatchGetOrCreate(batchCtx, "note", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -819,25 +824,23 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 				zap.Int("totalBatches", params.TotalBatches))
 		}
 
-		entry.mu.Lock()
-		// 重复 BatchIndex（客户端因未收到 ack 而重传）时跳过 append/计数，只重发 ack
-		// Duplicate BatchIndex (client retransmitted after missing the ack): skip append/count, just resend the ack
-		if !entry.markBatchReceived(params.BatchIndex) {
-			for _, n := range params.Notes {
-				entry.Items = append(entry.Items, n)
-			}
-			entry.ReceivedCount++
-			for _, dn := range params.DelNotes {
-				entry.DelItems = append(entry.DelItems, dn)
-			}
-			for _, mn := range params.MissingNotes {
-				entry.MissingItems = append(entry.MissingItems, mn)
-			}
-			entry.UpdatedAt = time.Now()
+		batchItems := make([]interface{}, 0, len(params.Notes))
+		for _, n := range params.Notes {
+			batchItems = append(batchItems, n)
 		}
-		received := entry.ReceivedCount
-		total := entry.TotalBatches
-		entry.mu.Unlock()
+		batchDels := make([]interface{}, 0, len(params.DelNotes))
+		for _, dn := range params.DelNotes {
+			batchDels = append(batchDels, dn)
+		}
+		batchMissing := make([]interface{}, 0, len(params.MissingNotes))
+		for _, mn := range params.MissingNotes {
+			batchMissing = append(batchMissing, mn)
+		}
+		ready, rawItems, rawDels, rawMissing, mismatch := entry.addBatch(params.BatchIndex, params.TotalBatches, batchItems, batchDels, batchMissing)
+		if mismatch {
+			c.ToResponse(code.ErrorInvalidParams.WithDetails("mismatched totalBatches"))
+			return
+		}
 
 		// 无条件先回 BatchAck（含集齐的最后一批）：旧客户端把多出的最后一批 ack 静默丢弃
 		// （无监听者的 emit，见设计 §2.1 事实4），新客户端窗口协议靠它滑动
@@ -849,29 +852,27 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 			"batchIndex": params.BatchIndex,
 		}).WithVault(params.Vault).WithContext(params.Context), NoteSyncBatchAck)
 
-		if received < total {
-			// 未集齐：等待其余批次
-			// Not all batches received yet: wait for the rest
+		if !ready {
+			// 未集齐或已被并发批次认领完成：等待其余批次或忽略重复触发
 			return
 		}
 
-		// 全部批次到达：从缓存中提取数据，清理缓存，执行差量比对
-		// All batches received: extract from cache, delete cache, run differential sync
-		syncBatchDelete(params.Context, "note")
-		allNotes := make([]dto.NoteSyncCheckRequest, 0, len(entry.Items))
-		for _, item := range entry.Items {
+		// 全部批次到达：清理缓存并消费在锁内切出的切片，执行差量比对
+		syncBatchDelete(batchCtx, "note")
+		allNotes := make([]dto.NoteSyncCheckRequest, 0, len(rawItems))
+		for _, item := range rawItems {
 			allNotes = append(allNotes, item.(dto.NoteSyncCheckRequest))
 		}
 		params.Notes = allNotes
 
-		allDelNotes := make([]dto.NoteSyncDelNote, 0, len(entry.DelItems))
-		for _, item := range entry.DelItems {
+		allDelNotes := make([]dto.NoteSyncDelNote, 0, len(rawDels))
+		for _, item := range rawDels {
 			allDelNotes = append(allDelNotes, item.(dto.NoteSyncDelNote))
 		}
 		params.DelNotes = allDelNotes
 
-		allMissingNotes := make([]dto.NoteSyncDelNote, 0, len(entry.MissingItems))
-		for _, item := range entry.MissingItems {
+		allMissingNotes := make([]dto.NoteSyncDelNote, 0, len(rawMissing))
+		for _, item := range rawMissing {
 			allMissingNotes = append(allMissingNotes, item.(dto.NoteSyncDelNote))
 		}
 		params.MissingNotes = allMissingNotes
@@ -1307,7 +1308,7 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 // NoteSyncPageAck 处理客户端发来的分页下载 ACK 消息
 func (h *NoteWSHandler) NoteSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocketMessage) {
 	params := &dto.SyncPageAckRequest{}
-	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
+	valid, errs := c.BindAndValidMessage(msg, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.note.NoteSyncPageAck.BindAndValid", msg)
 		return

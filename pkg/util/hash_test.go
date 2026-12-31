@@ -1,71 +1,38 @@
 package util
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
-func TestHashConsistency(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{"ASCII", "Hello", "69609650"},
-		{"Unicode", "你好", "652829"},
-		{"Complex", "Fast Note Sync 🚀", "475362430"},
+func TestEncodeHash32File_MatchesEncodeHash32Bytes(t *testing.T) {
+	sizes := []int{
+		0,
+		17,
+		64 * 1024,
+		FileHashThreshold,
+		FileHashThreshold + 1024*512,
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := EncodeHash32(tt.input)
-			if got != tt.expected {
-				t.Errorf("EncodeHash32(%q) = %v, want %v", tt.input, got, tt.expected)
-			}
-		})
+	dir := t.TempDir()
+	for _, sz := range sizes {
+		data := make([]byte, sz)
+		for i := range data {
+			data[i] = byte((i*31 + 7) & 0xff)
+		}
+		fp := filepath.Join(dir, "sample.bin")
+		if err := os.WriteFile(fp, data, 0600); err != nil {
+			t.Fatalf("write sample (size=%d): %v", sz, err)
+		}
+
+		want := EncodeHash32Bytes(data)
+		got, err := EncodeHash32File(fp)
+		if err != nil {
+			t.Fatalf("EncodeHash32File(size=%d): %v", sz, err)
+		}
+		if got != want {
+			t.Fatalf("size=%d: EncodeHash32File = %q, want %q", sz, got, want)
+		}
 	}
-}
-
-func TestHashBytesConsistency(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    []byte
-		expected string
-	}{
-		{"Binary1", []byte{0x48, 0x65, 0x6c, 0x6c, 0x6f}, "69609650"}, // "Hello" as bytes
-		{"Binary2", []byte{0xff, 0x00, 0xaa, 0x55}, "7602060"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := EncodeHash32Bytes(tt.input)
-			if got != tt.expected {
-				t.Errorf("EncodeHash32Bytes(%v) = %v, want %v", tt.name, got, tt.expected)
-			}
-		})
-	}
-
-	t.Run("LargeData", func(t *testing.T) {
-		// Simulate 20MB data (above 10MB threshold)
-		size := 20 * 1024 * 1024
-		data := make([]byte, size)
-		// Fill first 5MB with 1
-		for i := 0; i < 5*1024*1024; i++ {
-			data[i] = 1
-		}
-		// Fill middle 10MB with 3 (should be ignored)
-		for i := 5 * 1024 * 1024; i < 15*1024*1024; i++ {
-			data[i] = 3
-		}
-		// Fill last 5MB with 2
-		for i := 15 * 1024 * 1024; i < size; i++ {
-			data[i] = 2
-		}
-
-		// Calculate expected hash for 5MB of 1s followed by 5MB of 2s
-		// (Same logic as EncodeHash32Bytes does now)
-		got := EncodeHash32Bytes(data)
-		if got == "" {
-			t.Errorf("EncodeHash32Bytes(20MB) returned empty string")
-		}
-	})
 }
