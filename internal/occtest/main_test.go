@@ -19,6 +19,9 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	if tmpErr == nil {
+		// Move cwd to system temp root (never back into the repo) before removing tmp,
+		// so trailing background goroutines on Linux do not panic on os.Getwd().
+		_ = os.Chdir(os.TempDir())
 		_ = os.RemoveAll(tmp)
 	}
 	os.Exit(code)
