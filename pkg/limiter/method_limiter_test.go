@@ -13,6 +13,7 @@ func TestMethodLimiter_NormalizesPathAndIsolatesByIP(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ml := NewMethodLimiter().AddBuckets(BucketRule{
 		Key:          "/api/user/login",
+		PerClient:    true,
 		FillInterval: time.Minute,
 		Capacity:     2,
 		Quantum:      2,

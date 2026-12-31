@@ -315,6 +315,7 @@ func (h *MCPHandler) HandleMessage(c *gin.Context) {
 // 缓冲响应，若 body 表明会话无效/已终止，则改为返回 JSON-RPC 错误，让符合规范的
 // MCP 客户端可以重新 initialize 并重试。GET/DELETE 请求保持原始 404 语义。
 func (h *MCPHandler) HandleStreamableHTTP(c *gin.Context) {
+	c.Header("X-Accel-Buffering", "no")
 	limitMCPRequestBody(c)
 	ctx := injectMCPPrincipal(c)
 
@@ -325,20 +326,30 @@ func (h *MCPHandler) HandleStreamableHTTP(c *gin.Context) {
 		return
 	}
 
-	// Wrap the response writer to detect session-invalid 404s on POST and convert
-	// them into a JSON-RPC error the client can recover from.
-	// 包装响应写入器，检测 POST 请求上的 session 无效 404，并转换为客户端可恢复的 JSON-RPC 错误。
-	rec := &sessionRecoveryWriter{ResponseWriter: c.Writer, status: http.StatusOK}
+	// Wrap the response writer to buffer 404 responses on POST so session-invalid
+	// 404s can be cleanly replaced with a JSON-RPC error without corrupting the body.
+	// 包装响应写入器，对 POST 的 404 响应进行缓冲，避免写出 404 后二次拼接损坏 JSON。
+	rec := &sessionRecoveryWriter{
+		ResponseWriter: c.Writer,
+		bufferNotFound: c.Request.Method == http.MethodPost,
+		status:         http.StatusOK,
+	}
 	h.streamableServer.ServeHTTP(rec, c.Request.WithContext(ctx))
 
-	if rec.status == http.StatusNotFound && c.Request.Method == http.MethodPost && rec.isJSONRPC {
-		// mcp-go rejected the request because the session is unknown/invalid.
-		// Return a JSON-RPC error with a clear code so clients can re-initialize.
-		// mcp-go 因会话未知/无效拒绝了请求。返回带明确错误码的 JSON-RPC 错误，客户端可重新初始化。
-		body := `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"MCP session not found or invalid. Re-initialize the session and retry.","data":{"retryable":true}}}`
-		c.Header("Content-Type", "application/json")
-		c.Writer.WriteHeader(http.StatusOK)
-		_, _ = c.Writer.Write([]byte(body))
+	if rec.buffered {
+		if rec.isSessionNotFound() {
+			// mcp-go rejected the request because the session is unknown/invalid/terminated.
+			// Return a JSON-RPC error with a clear code so clients can re-initialize.
+			// mcp-go 因会话未知/无效/已终止拒绝了请求。返回带明确错误码的 JSON-RPC 错误，客户端可重新初始化。
+			body := `{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"MCP session not found or invalid. Re-initialize the session and retry.","data":{"retryable":true}}}`
+			c.Writer.Header().Del("Content-Length")
+			c.Writer.Header().Set("Content-Type", "application/json")
+			c.Writer.WriteHeader(http.StatusOK)
+			_, _ = c.Writer.Write([]byte(body))
+			return
+		}
+		c.Writer.WriteHeader(rec.status)
+		_, _ = c.Writer.Write(rec.buf.Bytes())
 		return
 	}
 
@@ -350,30 +361,58 @@ func (h *MCPHandler) HandleStreamableHTTP(c *gin.Context) {
 // 与 mcp-go 的会话头键保持一致（避免额外导入）。
 const HeaderKeySessionID = "Mcp-Session-Id"
 
-// sessionRecoveryWriter buffers the status and inspects whether the body is JSON-RPC,
-// so HandleStreamableHTTP can detect transport-level session rejection (HTTP 404).
-// sessionRecoveryWriter 记录响应状态并检查 body 是否为 JSON-RPC，
-// 以便 HandleStreamableHTTP 识别传输层的会话拒绝（HTTP 404）。
+// sessionRecoveryWriter buffers HTTP 404 responses on POST so HandleStreamableHTTP
+// can replace transport-level session rejections cleanly, while passing all
+// non-404 and streaming responses directly through to preserve Flush().
+// sessionRecoveryWriter 对 POST 的 HTTP 404 响应进行缓冲，以便无损替换为 JSON-RPC
+// 恢复错误；对非 404 和流式响应直接透传以保持 Flush() 能力。
 type sessionRecoveryWriter struct {
 	http.ResponseWriter
-	status    int
-	isJSONRPC bool
+	bufferNotFound bool
+	status         int
+	wroteHeader    bool
+	buffered       bool
+	buf            bytes.Buffer
 }
 
 func (w *sessionRecoveryWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
 	w.status = status
+	if w.bufferNotFound && status == http.StatusNotFound {
+		w.buffered = true
+		return
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *sessionRecoveryWriter) Write(data []byte) (int, error) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) > 0 && trimmed[0] == '{' {
-		w.isJSONRPC = true
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.buffered {
+		return w.buf.Write(data)
 	}
 	return w.ResponseWriter.Write(data)
 }
 
+func (w *sessionRecoveryWriter) isSessionNotFound() bool {
+	trimmed := bytes.TrimSpace(w.buf.Bytes())
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] == '{' {
+		return true
+	}
+	return strings.Contains(strings.ToLower(string(trimmed)), "session")
+}
+
 func (w *sessionRecoveryWriter) Flush() {
+	if w.buffered {
+		return
+	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}

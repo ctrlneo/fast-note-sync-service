@@ -34,8 +34,9 @@ type Services struct {
 func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap.Logger) *Services {
 	svcConfig := &service.ServiceConfig{
 		User: service.UserServiceConfig{
-			RegisterIsEnable: cfg.User.RegisterIsEnable,
-			AdminUID:         cfg.User.AdminUID,
+			PasswordLoginIsEnable: cfg.User.PasswordLoginIsEnable,
+			RegisterIsEnable:      cfg.User.RegisterIsEnable,
+			AdminUID:              cfg.User.AdminUID,
 		},
 		Token: service.TokenServiceConfig{
 			WebGUILoginTokenExpiry: cfg.Security.WebGUILoginTokenExpiry,
@@ -71,7 +72,7 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 		repos.BackupRepo,
 		logger,
 	)
-	s.StorageService = service.NewStorageService(repos.StorageRepo, &cfg.Storage)
+	s.StorageService = service.NewStorageService(repos.StorageRepo, &cfg.Storage, &cfg.User)
 	s.BackupService = service.NewBackupService(repos.BackupRepo, repos.NoteRepo, repos.FolderRepo, repos.FileRepo, repos.VaultRepo, s.StorageService, &cfg.Storage, cfg.App.TempPath, logger)
 	s.GitSyncService = service.NewGitSyncService(repos.GitSyncRepo, repos.NoteRepo, repos.FolderRepo, repos.FileRepo, repos.VaultRepo, repos.SettingRepo, &cfg.Git, logger)
 
@@ -95,7 +96,7 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	}
 
 	s.FolderService = service.NewFolderService(repos.FolderRepo, repos.NoteRepo, repos.FileRepo, s.VaultService, s.SyncLogService, infra.Dispatcher)
-	s.NoteService = service.NewNoteService(repos.UserRepo, repos.NoteRepo, repos.NoteLinkRepo, repos.FileRepo, repos.ShareRepo, repos.NoteHistoryRepo, s.VaultService, s.FolderService, s.SyncLogService, infra.Dispatcher, svcConfig)
+	s.NoteService = service.NewNoteService(repos.UserRepo, repos.NoteRepo, repos.NoteLinkRepo, repos.NoteTagRepo, repos.FileRepo, repos.ShareRepo, repos.NoteHistoryRepo, s.VaultService, s.FolderService, s.SyncLogService, infra.Dispatcher, svcConfig)
 	s.TokenService = service.NewTokenService(repos.AuthTokenRepo, repos.AuthTokenLogRepo, infra.TokenManager, logger, svcConfig.Token)
 	s.UserService = service.NewUserService(repos.UserRepo, infra.TokenManager, s.TokenService, logger, svcConfig)
 	s.OIDCService = service.NewOIDCService(repos.UserRepo, repos.OIDCIdentityRepo, s.TokenService)

@@ -1,6 +1,7 @@
 package util
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +10,65 @@ import (
 	"syscall"
 	"time"
 )
+
+type allowedPrivateHostsCtxKey struct{}
+
+// WithAllowedPrivateHosts attaches an explicit admin-configured allowlist of private hosts
+// (exact hostname, IP, or CIDR) to ctx for dial-time and redirect SSRF checks.
+func WithAllowedPrivateHosts(ctx context.Context, allowed []string) context.Context {
+	if len(allowed) == 0 {
+		return ctx
+	}
+	cp := make([]string, len(allowed))
+	copy(cp, allowed)
+	return context.WithValue(ctx, allowedPrivateHostsCtxKey{}, cp)
+}
+
+func allowedPrivateHostsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(allowedPrivateHostsCtxKey{}).([]string)
+	return v
+}
+
+// IsAllowedPrivateIP reports whether ip matches an IP or CIDR entry in allowed.
+// Cloud metadata endpoints are never allowed via private host allowlists.
+func IsAllowedPrivateIP(ip net.IP, allowed []string) bool {
+	if ip == nil || IsCloudMetadataIP(ip) {
+		return false
+	}
+	for _, entry := range allowed {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if allowedIP := net.ParseIP(entry); allowedIP != nil {
+			if allowedIP.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		if _, network, err := net.ParseCIDR(entry); err == nil && network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedPrivateHostName(host string, allowed []string) bool {
+	h := strings.TrimSpace(strings.ToLower(strings.TrimSuffix(host, ".")))
+	if h == "" || h == "metadata.google.internal" {
+		return false
+	}
+	for _, entry := range allowed {
+		e := strings.TrimSpace(strings.ToLower(strings.TrimSuffix(entry, ".")))
+		if e != "" && e == h {
+			return true
+		}
+	}
+	return false
+}
 
 // IsBlockedSSRFIP reports whether ip belongs to loopback, private, link-local,
 // cloud metadata (169.254.0.0/16), CGNAT (100.64.0.0/10), unspecified (0.0.0.0/8),
@@ -122,16 +182,38 @@ func ValidateNotCloudMetadataHost(host string) error {
 // ValidateOutboundHost validates that a hostname/IP does not target local, private, or cloud metadata networks.
 // Fails closed when DNS resolution fails.
 func ValidateOutboundHost(host string) error {
+	return ValidateOutboundHostWithAllowed(host, nil)
+}
+
+// ValidateOutboundHostWithAllowed validates host against SSRF rules while allowing
+// explicit admin-configured private hostnames, IPs, or CIDRs (cloud metadata is always blocked).
+func ValidateOutboundHostWithAllowed(host string, allowedPrivateHosts []string) error {
 	h := strings.TrimSpace(strings.ToLower(host))
 	h = strings.TrimSuffix(h, ".")
 	if h == "" {
 		return fmt.Errorf("empty host")
 	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || h == "metadata.google.internal" {
+	if h == "metadata.google.internal" {
+		return fmt.Errorf("cloud metadata host is not allowed: %s", host)
+	}
+	if isAllowedPrivateHostName(h, allowedPrivateHosts) {
+		if ip := net.ParseIP(h); ip != nil && IsCloudMetadataIP(ip) {
+			return fmt.Errorf("cloud metadata IP address is not allowed: %s", host)
+		}
+		if ips, err := net.LookupIP(h); err == nil {
+			for _, ip := range ips {
+				if IsCloudMetadataIP(ip) {
+					return fmt.Errorf("host resolves to cloud metadata IP address: %s", host)
+				}
+			}
+		}
+		return nil
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") {
 		return fmt.Errorf("local or internal host is not allowed: %s", host)
 	}
 	if ip := net.ParseIP(h); ip != nil {
-		if IsBlockedSSRFIP(ip) {
+		if IsBlockedSSRFIP(ip) && !IsAllowedPrivateIP(ip, allowedPrivateHosts) {
 			return fmt.Errorf("private or local IP address is not allowed: %s", host)
 		}
 		return nil
@@ -141,7 +223,7 @@ func ValidateOutboundHost(host string) error {
 		return fmt.Errorf("failed to resolve host: %s", host)
 	}
 	for _, ip := range ips {
-		if IsBlockedSSRFIP(ip) {
+		if IsBlockedSSRFIP(ip) && !IsAllowedPrivateIP(ip, allowedPrivateHosts) {
 			return fmt.Errorf("host resolves to private or local IP address: %s", host)
 		}
 	}
@@ -150,6 +232,11 @@ func ValidateOutboundHost(host string) error {
 
 // ValidateOutboundURL validates URL scheme and destination host against SSRF rules.
 func ValidateOutboundURL(rawURL string, allowedSchemes []string) error {
+	return ValidateOutboundURLWithAllowed(rawURL, allowedSchemes, nil)
+}
+
+// ValidateOutboundURLWithAllowed validates URL scheme and host against SSRF rules with an optional private host allowlist.
+func ValidateOutboundURLWithAllowed(rawURL string, allowedSchemes []string, allowedPrivateHosts []string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return fmt.Errorf("empty URL")
@@ -176,7 +263,7 @@ func ValidateOutboundURL(rawURL string, allowedSchemes []string) error {
 	if host == "" {
 		return fmt.Errorf("missing hostname in URL")
 	}
-	return ValidateOutboundHost(host)
+	return ValidateOutboundHostWithAllowed(host, allowedPrivateHosts)
 }
 
 // SafeDialControl enforces SSRF IP blocking at TCP connection establishment time,
@@ -197,17 +284,42 @@ func SafeDialControl(network, address string, c syscall.RawConn) error {
 }
 
 // NewSafeHTTPTransport returns an *http.Transport that blocks connections to private,
-// loopback, link-local, and cloud metadata IP addresses at dial time.
+// loopback, link-local, and cloud metadata IP addresses at dial time, while respecting
+// any admin-configured private host allowlist attached via WithAllowedPrivateHosts.
 func NewSafeHTTPTransport() *http.Transport {
-	dialer := &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   SafeDialControl,
-	}
 	return &http.Transport{
-		// Explicitly disable environment proxies so SafeDialControl cannot be bypassed via a local/internal proxy
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
+		// Explicitly disable environment proxies so dial-time SSRF checks cannot be bypassed via a local/internal proxy
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			allowed := allowedPrivateHostsFromContext(ctx)
+			dialHost, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid dial address: %w", err)
+			}
+			hostExplicitlyAllowed := isAllowedPrivateHostName(dialHost, allowed)
+			dialer := &net.Dialer{
+				Timeout:   15 * time.Second,
+				KeepAlive: 30 * time.Second,
+				Control: func(network, address string, c syscall.RawConn) error {
+					ipStr, _, err := net.SplitHostPort(address)
+					if err != nil {
+						return fmt.Errorf("invalid dial address: %w", err)
+					}
+					ip := net.ParseIP(ipStr)
+					if ip == nil {
+						return fmt.Errorf("non-IP dial address rejected: %s", ipStr)
+					}
+					if IsCloudMetadataIP(ip) {
+						return fmt.Errorf("connection to cloud metadata IP blocked: %s", ip.String())
+					}
+					if IsBlockedSSRFIP(ip) && !hostExplicitlyAllowed && !IsAllowedPrivateIP(ip, allowed) {
+						return fmt.Errorf("connection to private/local/metadata IP blocked: %s", ip.String())
+					}
+					return nil
+				},
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
 		IdleConnTimeout:       60 * time.Second,
@@ -228,7 +340,8 @@ func NewSafeHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= 5 {
 				return fmt.Errorf("stopped after 5 redirects")
 			}
-			if err := ValidateOutboundURL(req.URL.String(), []string{"http", "https"}); err != nil {
+			allowed := allowedPrivateHostsFromContext(req.Context())
+			if err := ValidateOutboundURLWithAllowed(req.URL.String(), []string{"http", "https"}, allowed); err != nil {
 				return fmt.Errorf("redirect blocked: %w", err)
 			}
 			return nil

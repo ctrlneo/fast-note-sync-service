@@ -178,8 +178,8 @@ func (w *WebsocketServer) handleBinaryMessage(c *WebsocketClient, data []byte) {
 	}
 
 	if prefix == "pb" {
-		if !c.UseProtobuf() {
-			log(LogWarn, "WS OnMessage received Protobuf but UseProtobuf is false", zap.String("uid", clientUIDString(c)))
+		if c.GetUser() == nil || !c.acceptsProtobuf() {
+			log(LogWarn, "WS OnMessage received Protobuf without authenticated negotiation", zap.String("uid", clientUIDString(c)))
 			return
 		}
 		if w.EnvelopeDecoder == nil {

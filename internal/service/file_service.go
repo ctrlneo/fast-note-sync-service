@@ -63,6 +63,10 @@ type FileService interface {
 	// ListByLastTime 获取在 lastTime 之后更新的文件
 	ListByLastTime(ctx context.Context, uid int64, params *dto.FileSyncRequest) ([]*dto.FileDTO, error)
 
+	// GetPathsMetaBatch batch-fetches file metadata by full path (all statuses)
+	// for diffing out-of-window entries in incremental sync.
+	GetPathsMetaBatch(ctx context.Context, uid int64, vault string, paths []string) (map[string]*dto.FileDTO, error)
+
 	// CountSizeSum counts total number and total size of files in a vault
 	// CountSizeSum 统计 vault 中文件总数与总大小
 	CountSizeSum(ctx context.Context, vaultID int64, uid int64) error
@@ -236,8 +240,8 @@ func (s *fileService) UpdateCheck(ctx context.Context, uid int64, params *dto.Fi
 // UpdateOrCreate creates or modifies a file
 // UpdateOrCreate 创建或修改文件
 func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto.FileUpdateRequest, mtimeCheck bool) (bool, *dto.FileDTO, error) {
-	if !util.ValidateRelativePath(params.Path) {
-		return false, nil, code.ErrorInvalidParams.WithDetails("invalid file path")
+	if !util.ValidateSafeRelPath(params.Path) {
+		return false, nil, code.ErrorInvalidPath
 	}
 	// Use VaultService.MustGetID to retrieve VaultID
 	// Use VaultService.MustGetID to retrieve VaultID
@@ -276,8 +280,8 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 			}
 
 			// If content is consistent but modification time is different, only update modification time
-			// 检查内容是否一致但修改时间不同，则只更新修改时间
-			if mtimeCheck && file.Mtime < params.Mtime && file.ContentHash == params.ContentHash {
+			// (tombstone records must not use this branch; they go through the stale-revive gate below)
+			if mtimeCheck && file.Action != domain.FileActionDelete && file.Mtime < params.Mtime && file.ContentHash == params.ContentHash {
 				err := s.fileRepo.UpdateActionMtime(ctx, domain.FileActionModify, params.Mtime, file.ID, uid)
 				if err != nil {
 					return nil, code.ErrorDBQuery.WithDetails(err.Error())
@@ -297,6 +301,18 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 			// 设置 action
 			var action domain.FileAction
 			if file.Action == domain.FileActionDelete {
+				if file.ContentHash == params.ContentHash && isStaleRevive(params.Mtime, params.Ctime, file.UpdatedTimestamp) {
+					_, cName, _ := s.clientInfo(ctx)
+					zap.L().Info("stale revive rejected",
+						zap.Int64(logger.FieldUID, uid),
+						zap.String(logger.FieldPath, file.Path),
+						zap.Int64("mtime", params.Mtime),
+						zap.Int64("ctime", params.Ctime),
+						zap.Int64("deletedAt", file.UpdatedTimestamp),
+						zap.String("clientName", cName),
+					)
+					return nil, code.ErrorStaleReviveRejected
+				}
 				action = domain.FileActionCreate
 			} else {
 				action = domain.FileActionModify
@@ -384,7 +400,16 @@ func (s *fileService) Delete(ctx context.Context, uid int64, params *dto.FileDel
 
 	file, err := s.fileRepo.GetByPathHash(ctx, params.PathHash, vaultID, uid)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &dto.FileDTO{Path: params.Path, PathHash: params.PathHash, Unchanged: true}, nil
+		}
 		return nil, err
+	}
+
+	if file.Action == domain.FileActionDelete {
+		res := s.domainToDTO(file)
+		res.Unchanged = true
+		return res, nil
 	}
 
 	// Update to deleted status // 更新为删除状态
@@ -509,6 +534,29 @@ func (s *fileService) ListByLastTime(ctx context.Context, uid int64, params *dto
 	}
 
 	return results, nil
+}
+
+// GetPathsMetaBatch batch-fetches file metadata by full path (all statuses).
+func (s *fileService) GetPathsMetaBatch(ctx context.Context, uid int64, vault string, paths []string) (map[string]*dto.FileDTO, error) {
+	result := make(map[string]*dto.FileDTO, len(paths))
+	if len(paths) == 0 {
+		return result, nil
+	}
+
+	vaultID, err := s.vaultService.MustGetID(ctx, uid, vault)
+	if err != nil {
+		return nil, err
+	}
+
+	metaMap, err := s.fileRepo.ListByPathsMeta(ctx, paths, vaultID, uid)
+	if err != nil {
+		return nil, code.ErrorDBQuery.WithDetails(err.Error())
+	}
+
+	for path, f := range metaMap {
+		result[path] = s.domainToDTO(f)
+	}
+	return result, nil
 }
 
 // CountSizeSum counts total number and total size of files in a vault
@@ -777,14 +825,20 @@ func (s *fileService) UploadComplete(ctx context.Context, uid int64, params *dto
 // Rename renames a file
 // Rename 重命名文件
 func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRenameRequest) (*dto.FileDTO, *dto.FileDTO, error) {
+	if !util.ValidateSafeRelPath(params.Path) {
+		return nil, nil, code.ErrorInvalidPath
+	}
+	if params.OldPath != "" && !util.ValidateSafeRelPath(params.OldPath) {
+		return nil, nil, code.ErrorInvalidPath
+	}
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	newPath := strings.Trim(params.Path, "/")
-	if !util.ValidateRelativePath(newPath) {
-		return nil, nil, code.ErrorInvalidParams.WithDetails("invalid file path")
+	if !util.ValidateSafeRelPath(newPath) {
+		return nil, nil, code.ErrorInvalidPath
 	}
 	newPathHash := params.PathHash
 	if newPathHash == "" {
@@ -792,8 +846,8 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 	}
 
 	oldPath := strings.Trim(params.OldPath, "/")
-	if oldPath != "" && !util.ValidateRelativePath(oldPath) {
-		return nil, nil, code.ErrorInvalidParams.WithDetails("invalid old file path")
+	if oldPath != "" && !util.ValidateSafeRelPath(oldPath) {
+		return nil, nil, code.ErrorInvalidPath
 	}
 	oldPathHash := params.OldPathHash
 	if oldPathHash == "" {
@@ -823,6 +877,19 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 				return nil, code.ErrorFileNotFound
 			}
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
+		}
+		// Prefer a live row when GetByPathHash hits a tombstone among duplicate path_hash rows (#312).
+		if f.Action == domain.FileActionDelete {
+			rows, lerr := s.fileRepo.ListByPathHash(ctx, oldPathHash, vaultID, uid)
+			if lerr != nil {
+				return nil, code.ErrorDBQuery.WithDetails(lerr.Error())
+			}
+			for _, row := range rows {
+				if row.Action != domain.FileActionDelete {
+					f = row
+					break
+				}
+			}
 		}
 
 		// 3. Mark old file as deleted

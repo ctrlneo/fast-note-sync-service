@@ -41,6 +41,7 @@ var en_messages = map[int]string{
 	412: "User local file system is disabled",
 	413: "User update failed",
 	414: "Cannot block an administrator",
+	415: "Username/password login is disabled; please use an enabled identity provider",
 
 	// --- Vault Related (420-429) ---
 	420: "Note Vault does not exist",
@@ -73,6 +74,10 @@ var en_messages = map[int]string{
 	449: "Delete folder failed",
 	450: "Folder list get failed",
 	451: "Folder rename failed",
+
+	// --- Optimistic Concurrency Control (452-454) ---
+	452: "Note revision conflict, the note was modified by another client",
+	453: "Note is in the recycle bin, restore it before writing",
 
 	// --- File/Attachment Related (455-469) ---
 	455: "File does not exist",
@@ -130,4 +135,5 @@ var en_messages = map[int]string{
 	520: "Cloudflared download failed",
 	521: "Cloudflared binary not found, please download the tunnel program first",
 	530: "Sync conflict detected, a conflict copy has been created",
+	531: "Resource was deleted on the server; stale upload ignored",
 }

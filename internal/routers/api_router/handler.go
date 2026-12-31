@@ -4,11 +4,15 @@ package api_router
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
+	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	apperrors "github.com/haierkeys/fast-note-sync-service/pkg/errors"
 )
 
 // Handler basic Handler struct, encapsulates App Container
@@ -24,6 +28,17 @@ type Handler struct {
 // NewHandler 创建新的基础 Handler 实例
 func NewHandler(a *app.App) *Handler {
 	return &Handler{App: a}
+}
+
+// respondNoteError renders a note-service error, preserving data and HTTP status
+// for structured application codes such as conditional-write conflicts (452/453).
+func (h *Handler) respondNoteError(c *gin.Context, err error) {
+	var codeErr *code.Code
+	if errors.As(err, &codeErr) && (codeErr.HaveData() || codeErr.StatusCode() != http.StatusOK) {
+		pkgapp.NewResponse(c).ToResponse(codeErr)
+		return
+	}
+	apperrors.ErrorResponse(c, err)
 }
 
 // NewHandlerWithWSS creates Handler instance with WebSocket service

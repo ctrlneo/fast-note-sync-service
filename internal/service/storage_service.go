@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,24 +67,25 @@ type StorageService interface {
 	// Delete 删除存储配置
 	Delete(ctx context.Context, uid int64, id int64) error
 
-	// GetEnabledTypes returns list of enabled storage types
-	// GetEnabledTypes 获取启用的存储类型列表
-	GetEnabledTypes() ([]string, error)
+	// GetEnabledTypes returns list of enabled storage types for the given user
+	// GetEnabledTypes 获取指定用户可用的存储类型列表
+	GetEnabledTypes(uid int64) ([]string, error)
 
 	// Validate verifies storage connectivity by sending and deleting a test file
 	// Validate 通过发送测试文件并删除来验证存储连通性
-	Validate(ctx context.Context, req *dto.StoragePostRequest) error
+	Validate(ctx context.Context, uid int64, req *dto.StoragePostRequest) error
 }
 
 type storageService struct {
-	repo   domain.StorageRepository
-	config *config.StorageConfig
+	repo       domain.StorageRepository
+	config     *config.StorageConfig
+	userConfig *config.UserConfig
 }
 
 // NewStorageService creates StorageService instance
 // NewStorageService 创建 StorageService 实例
-func NewStorageService(repo domain.StorageRepository, config *config.StorageConfig) StorageService {
-	return &storageService{repo: repo, config: config}
+func NewStorageService(repo domain.StorageRepository, config *config.StorageConfig, userConfig *config.UserConfig) StorageService {
+	return &storageService{repo: repo, config: config, userConfig: userConfig}
 }
 
 func (s *storageService) domainToDTO(m *domain.Storage) *dto.StorageDTO {
@@ -154,11 +158,17 @@ func (s *storageService) postRequestToDomain(req *dto.StoragePostRequest) *domai
 }
 
 func (s *storageService) CreateOrUpdate(ctx context.Context, uid int64, id int64, req *dto.StoragePostRequest) (*dto.StorageDTO, error) {
-	// Validate storage type availability
-	// 验证存储类型可用性
+	// Validate storage type availability and admin restriction for localfs
+	// 验证存储类型可用性及 localfs 的管理员限制
 	typeName := req.Type
 	if !s.isStorageTypeEnabled(typeName) {
 		return nil, code.ErrorStorageTypeDisabled
+	}
+	if storage.Type(typeName) == storage.LOCAL && !s.canUseLocalFS(uid) {
+		return nil, code.ErrorUserIsNotAdmin
+	}
+	if err := validateStorageCustomPath(typeName, req.CustomPath); err != nil {
+		return nil, err
 	}
 	if err := validateStorageRequestSafety(req); err != nil {
 		return nil, err
@@ -223,9 +233,9 @@ func (s *storageService) Delete(ctx context.Context, uid int64, id int64) error 
 	return nil
 }
 
-func (s *storageService) GetEnabledTypes() ([]string, error) {
+func (s *storageService) GetEnabledTypes(uid int64) ([]string, error) {
 	var types []string
-	if s.config.LocalFS.IsEnabled {
+	if s.canUseLocalFS(uid) {
 		types = append(types, string(storage.LOCAL))
 	}
 	if *s.config.AliyunOSS.IsEnabled {
@@ -244,6 +254,39 @@ func (s *storageService) GetEnabledTypes() ([]string, error) {
 		types = append(types, string(storage.WebDAV))
 	}
 	return types, nil
+}
+
+// canUseLocalFS checks whether the given user is allowed to use localfs storage.
+// When AdminUID > 0, localfs is restricted to the administrator; when AdminUID == 0,
+// any authenticated user can use it when LocalFS is enabled (still confined within SavePath).
+func (s *storageService) canUseLocalFS(uid int64) bool {
+	if s.config == nil || !s.config.LocalFS.IsEnabled {
+		return false
+	}
+	if s.userConfig != nil && s.userConfig.AdminUID > 0 && uid != int64(s.userConfig.AdminUID) {
+		return false
+	}
+	return true
+}
+
+func validateStorageCustomPath(storageType, customPath string) error {
+	if customPath == "" {
+		return nil
+	}
+	if storage.Type(storageType) == storage.LOCAL {
+		if !util.ValidateSafeRelPath(customPath) {
+			return code.ErrorInvalidPath
+		}
+		return nil
+	}
+	trimmed := strings.Trim(customPath, "/")
+	if trimmed == "" {
+		return nil
+	}
+	if !util.ValidateSafeRelPath(trimmed) {
+		return code.ErrorInvalidPath
+	}
+	return nil
 }
 
 func (s *storageService) isStorageTypeEnabled(t string) bool {
@@ -265,17 +308,31 @@ func (s *storageService) isStorageTypeEnabled(t string) bool {
 	}
 }
 
-func (s *storageService) Validate(ctx context.Context, req *dto.StoragePostRequest) error {
+func (s *storageService) Validate(ctx context.Context, uid int64, req *dto.StoragePostRequest) error {
 	if !s.isStorageTypeEnabled(req.Type) {
 		return code.ErrorStorageTypeDisabled
+	}
+	if storage.Type(req.Type) == storage.LOCAL && !s.canUseLocalFS(uid) {
+		return code.ErrorUserIsNotAdmin
+	}
+	if err := validateStorageCustomPath(req.Type, req.CustomPath); err != nil {
+		return err
 	}
 	if err := validateStorageRequestSafety(req); err != nil {
 		return err
 	}
 
+	customPath := req.CustomPath
+	if storage.Type(req.Type) == storage.LOCAL {
+		if uid <= 0 {
+			return code.ErrorNotUserAuthToken
+		}
+		customPath = path.Join(strconv.FormatInt(uid, 10), customPath)
+	}
+
 	sConfig := &storage.Config{
 		Type:            req.Type,
-		CustomPath:      req.CustomPath,
+		CustomPath:      customPath,
 		Endpoint:        req.Endpoint,
 		Region:          req.Region,
 		BucketName:      req.BucketName,

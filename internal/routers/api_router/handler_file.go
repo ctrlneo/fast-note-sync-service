@@ -139,6 +139,7 @@ func (h *FileHandler) GetInfo(c *gin.Context) {
 	if contentType != "" {
 		c.Header("Content-Type", contentType)
 	}
+	middleware.SetAttachmentSecurityHeaders(c, contentType)
 	c.Header("Cache-Control", "private, no-cache, must-revalidate")
 	if etag != "" {
 		c.Header("ETag", etag)
@@ -208,6 +209,10 @@ func (h *FileHandler) Delete(c *gin.Context) {
 	}
 
 	response.ToResponse(code.Success.WithData(file))
+
+	if file.Unchanged {
+		return
+	}
 
 	h.WSS.BroadcastToUser(uid, code.Success.WithData(
 		dto.FileSyncDeleteMessage{

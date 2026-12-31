@@ -23,20 +23,21 @@ type WebDAV struct {
 
 var (
 	clientsMu sync.RWMutex
-	clients   = make(map[string]*WebDAV)
+	clients   = make(map[Config]*WebDAV)
 )
 
 const maxCachedClients = 128
 
 // NewClient 创建一个新的 WebDAV 客户端实例。
 func NewClient(conf *Config) (*WebDAV, error) {
+	snapshot := *conf
+	conf = &snapshot
 	if err := util.ValidateOutboundURL(conf.Endpoint, []string{"http", "https"}); err != nil {
 		return nil, err
 	}
 	var endpoint = conf.Endpoint
 	var user = conf.User
-	var customPath = conf.CustomPath
-	key := endpoint + "|" + user + "|" + conf.Password + "|" + customPath
+	key := *conf
 
 	clientsMu.RLock()
 	if existing, ok := clients[key]; ok {

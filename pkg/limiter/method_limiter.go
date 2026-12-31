@@ -1,7 +1,9 @@
 package limiter
 
 import (
-	"path"
+	"container/list"
+	"net"
+	stdpath "path"
 	"strings"
 	"sync"
 	"time"
@@ -10,117 +12,110 @@ import (
 	"github.com/juju/ratelimit"
 )
 
-const (
-	ipBucketIdleTTL = 15 * time.Minute
-	ipBucketMaxKeys = 10000
-)
-
-type ipBucketEntry struct {
-	bucket   *ratelimit.Bucket
-	lastSeen time.Time
-}
-
 type MethodLimiter struct {
 	*Limiter
-	mu        *sync.Mutex
-	rules     map[string]BucketRule
-	ipBuckets map[string]*ipBucketEntry
+	mu      sync.Mutex
+	rules   map[string]BucketRule
+	clients map[string]*list.Element
+	order   *list.List
 }
+
+type clientBucket struct {
+	key      string
+	bucket   *ratelimit.Bucket
+	lastUsed time.Time
+}
+
+const maxClientBuckets = 4096
+const clientBucketIdle = 10 * time.Minute
 
 func NewMethodLimiter() Face {
 	l := &Limiter{limiterBuckets: make(map[string]*ratelimit.Bucket)}
-	return MethodLimiter{
-		Limiter:   l,
-		mu:        &sync.Mutex{},
-		rules:     make(map[string]BucketRule),
-		ipBuckets: make(map[string]*ipBucketEntry),
+	return &MethodLimiter{
+		Limiter: l,
+		rules:   make(map[string]BucketRule),
+		clients: make(map[string]*list.Element),
+		order:   list.New(),
 	}
 }
 
-// Key builds a normalized route + client IP rate-limit key.
-// Uses decoded and cleaned URL.Path so percent-encoding (e.g. /api/user/%6cogin),
-// duplicate slashes, and trailing slashes cannot bypass rate limits.
-func (l MethodLimiter) Key(c *gin.Context) string {
-	p := c.Request.URL.Path
+func (l *MethodLimiter) Key(c *gin.Context) string {
+	// Match the route Gin actually dispatched (including URL-encoded aliases),
+	// falling back to cleaned URL.Path so duplicate slashes cannot bypass limits.
+	p := c.FullPath()
 	if p == "" {
-		p = "/"
+		raw := c.Request.URL.Path
+		if raw == "" {
+			raw = "/"
+		}
+		p = stdpath.Clean(raw)
 	}
-	cleaned := path.Clean(p)
-	ip := c.ClientIP()
-	if ip == "" {
-		return cleaned
+	l.mu.Lock()
+	perClient := l.rules[p].PerClient
+	l.mu.Unlock()
+	if perClient {
+		return p + "\x00" + clientKey(c.ClientIP())
 	}
-	return cleaned + "|" + ip
+	return p
 }
 
-func (l MethodLimiter) GetBucket(key string) (*ratelimit.Bucket, bool) {
-	routeKey, _, hasIP := strings.Cut(key, "|")
-	if !hasIP {
-		bucket, ok := l.limiterBuckets[key]
-		return bucket, ok
+// clientKey returns the per-client rate-limit key: IPv4 by host address,
+// IPv6 aggregated by /64 prefix to prevent rotation bypass within an allocation.
+func clientKey(ip string) string {
+	parsed := net.ParseIP(ip)
+	if parsed == nil || parsed.To4() != nil {
+		return ip
 	}
+	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
 
+func (l *MethodLimiter) GetBucket(key string) (*ratelimit.Bucket, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
-	rule, ok := l.rules[routeKey]
-	if !ok {
-		return nil, false
-	}
-
-	now := time.Now()
-	if entry, exists := l.ipBuckets[key]; exists {
-		entry.lastSeen = now
+	p, _, perClient := strings.Cut(key, "\x00")
+	if perClient {
+		rule, ok := l.rules[p]
+		if !ok || !rule.PerClient {
+			return nil, false
+		}
+		now := time.Now()
+		for oldest := l.order.Back(); oldest != nil && now.Sub(oldest.Value.(*clientBucket).lastUsed) > clientBucketIdle; oldest = l.order.Back() {
+			delete(l.clients, oldest.Value.(*clientBucket).key)
+			l.order.Remove(oldest)
+		}
+		if element, ok := l.clients[key]; ok {
+			entry := element.Value.(*clientBucket)
+			entry.lastUsed = now
+			l.order.MoveToFront(element)
+			return entry.bucket, true
+		}
+		if l.order.Len() >= maxClientBuckets {
+			oldest := l.order.Back()
+			delete(l.clients, oldest.Value.(*clientBucket).key)
+			l.order.Remove(oldest)
+		}
+		entry := &clientBucket{key: key, bucket: ratelimit.NewBucketWithQuantum(rule.FillInterval, rule.Capacity, rule.Quantum), lastUsed: now}
+		l.clients[key] = l.order.PushFront(entry)
 		return entry.bucket, true
 	}
-
-	// Evict stale IP buckets when map grows large to bound memory usage.
-	if len(l.ipBuckets) >= 1000 {
-		for k, entry := range l.ipBuckets {
-			if now.Sub(entry.lastSeen) > ipBucketIdleTTL {
-				delete(l.ipBuckets, k)
-			}
-		}
-	}
-	if len(l.ipBuckets) >= ipBucketMaxKeys {
-		var oldestKey string
-		var oldestTime time.Time
-		for k, entry := range l.ipBuckets {
-			if oldestKey == "" || entry.lastSeen.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = entry.lastSeen
-			}
-		}
-		if oldestKey != "" {
-			delete(l.ipBuckets, oldestKey)
-		}
-	}
-
-	bucket := ratelimit.NewBucketWithQuantum(
-		rule.FillInterval,
-		rule.Capacity,
-		rule.Quantum,
-	)
-	l.ipBuckets[key] = &ipBucketEntry{
-		bucket:   bucket,
-		lastSeen: now,
-	}
-	return bucket, true
+	bucket, ok := l.limiterBuckets[key]
+	return bucket, ok
 }
 
-func (l MethodLimiter) AddBuckets(rules ...BucketRule) Face {
+func (l *MethodLimiter) AddBuckets(rules ...BucketRule) Face {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, rule := range rules {
-		normalized := path.Clean(rule.Key)
+		normalized := stdpath.Clean(rule.Key)
 		rule.Key = normalized
-		if _, ok := l.rules[normalized]; !ok {
+		if _, ok := l.limiterBuckets[normalized]; !ok {
 			l.rules[normalized] = rule
-			l.limiterBuckets[normalized] = ratelimit.NewBucketWithQuantum(
+			bucket := ratelimit.NewBucketWithQuantum(
 				rule.FillInterval,
 				rule.Capacity,
 				rule.Quantum,
 			)
+			l.limiterBuckets[normalized] = bucket
 		}
 	}
 

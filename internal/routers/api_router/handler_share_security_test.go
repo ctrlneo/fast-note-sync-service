@@ -44,7 +44,7 @@ func TestShareHandler_EnforcesNoteVsFileRBAC(t *testing.T) {
 
 	// 3. note_r-only token listing shares filters out file shares AND mixed note+file shares
 	mockSvc3 := new(svcmocks.MockShareService)
-	mockSvc3.On("ListShares", mock.Anything, int64(1), "created_at", "desc", mock.AnythingOfType("*app.Pager")).
+	mockSvc3.On("ListShares", mock.Anything, int64(1), "created_at", "desc", mock.AnythingOfType("*app.Pager"), "").
 		Return([]*dto.ShareListItem{
 			{ID: 1, ResType: "note", VaultName: "main", Title: "Public Note", Resources: map[string][]string{"note": {"1"}}},
 			{ID: 2, ResType: "file", VaultName: "main", Title: "Secret.pdf", Resources: map[string][]string{"file": {"2"}}},

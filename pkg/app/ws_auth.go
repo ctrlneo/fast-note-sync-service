@@ -134,11 +134,13 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 		authData["pipelineWindowUp"] = pipelineWindowUp
 		authData["pipelineWindowDown"] = pipelineWindowDown
 		authData["protobufAck"] = protobufAck
+		// Publish inbound acceptance before the peer can see protobufAck.
+		c.setAcceptProtobuf(protobufAck)
 	}
 
 	c.ToResponse(code.Success.WithData(authData), "Authorization")
 
-	// Early pb upgrade must happen strictly after the JSON auth response is transmitted.
+	// Auth's outbound switch follows the response write; ToResponse keeps Authorization as JSON.
 	if c.ProtoVersion >= 2 {
 		c.setUseProtobuf(protobufAck)
 	}

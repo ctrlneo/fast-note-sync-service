@@ -370,6 +370,9 @@ func (s *vaultService) Delete(ctx context.Context, uid int64, id int64) error {
 // Update updates Vault
 // Update 更新 Vault
 func (s *vaultService) Update(ctx context.Context, uid int64, id int64, name string) (*dto.VaultDTO, error) {
+	if !util.ValidateVaultName(name) {
+		return nil, code.ErrorInvalidPath
+	}
 	// Get existing Vault
 	// 获取现有 Vault
 	vault, err := s.repo.GetByID(ctx, id, uid)

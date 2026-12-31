@@ -35,7 +35,8 @@ type syncDownloadEntry struct {
 	AckedPage int // 已确认处理完的最高连续页 + 1，初始 0 // highest confirmed contiguous page + 1, initial 0
 	Window    int // 本连接协商的 W_down；0 = stop-and-wait（回滚开关） // negotiated W_down for this connection; 0 = stop-and-wait (rollback switch)
 
-	UpdatedAt time.Time // 更新时间
+	UpdatedAt time.Time       // 更新时间
+	ConnDone  <-chan struct{} // Close signal of the owning WS connection (#490)
 
 	// FillContent 可选：当消息队列中携带了未填充正文的笔记（WSQueuedMessage.NoteID != 0）时，
 	// 由构造 entry 的一方（ws_note.go）注入的按需读取函数。sendSyncPage 在发送某一页前，
@@ -67,23 +68,75 @@ var syncDownloadCacheMap sync.Map
 
 const syncDownloadCacheTTL = 10 * time.Minute
 
+// syncDownloadCacheMaxIdle caps idle time even while the connection is alive (#490).
+const syncDownloadCacheMaxIdle = 24 * time.Hour
+
 func init() {
 	go func() {
 		for {
 			time.Sleep(1 * time.Minute)
-			now := time.Now()
-			syncDownloadCacheMap.Range(func(k, v interface{}) bool {
-				entry := v.(*syncDownloadEntry)
-				entry.mu.Lock()
-				expired := now.Sub(entry.UpdatedAt) > syncDownloadCacheTTL
-				entry.mu.Unlock()
-				if expired {
-					syncDownloadCacheMap.Delete(k)
-				}
-				return true
-			})
+			evictExpiredSyncDownloads(time.Now())
 		}
 	}()
+}
+
+func connDone(c *pkgapp.WebsocketClient) <-chan struct{} {
+	if c == nil || c.WsCtx == nil {
+		return nil
+	}
+	return c.WsCtx.Done()
+}
+
+func syncDownloadExpired(e *syncDownloadEntry, now time.Time) bool {
+	e.mu.Lock()
+	updatedAt := e.UpdatedAt
+	done := e.ConnDone
+	e.mu.Unlock()
+
+	idle := now.Sub(updatedAt)
+	if idle > syncDownloadCacheMaxIdle {
+		return true
+	}
+	if idle <= syncDownloadCacheTTL {
+		return false
+	}
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+func evictExpiredSyncDownloads(now time.Time) {
+	syncDownloadCacheMap.Range(func(k, v interface{}) bool {
+		if syncDownloadExpired(v.(*syncDownloadEntry), now) {
+			syncDownloadCacheMap.Delete(k)
+		}
+		return true
+	})
+}
+
+func syncDownloadDropStale(done <-chan struct{}, typeName, context string) {
+	if done == nil {
+		return
+	}
+	syncDownloadCacheMap.Range(func(k, v interface{}) bool {
+		e := v.(*syncDownloadEntry)
+		if e.ConnDone == done && e.TypeName == typeName && e.Context != context {
+			syncDownloadCacheMap.Delete(k)
+		}
+		return true
+	})
+}
+
+func handleSyncPageAckNotFound(log *zap.Logger, label, traceID, context string) {
+	log.Warn(label+": sync download entry not found",
+		zap.String(logger.FieldTraceID, traceID),
+		zap.String("context", context))
 }
 
 func syncDownloadKeyForClient(c *pkgapp.WebsocketClient, context, typeName string) string {

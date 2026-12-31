@@ -41,7 +41,7 @@ func registerStaticFiles(r *gin.Engine, frontendFiles embed.FS, appContainer *ap
 	r.Group("/static", cacheMiddleware, middleware.StaticCompressMiddleware(frontendFiles)).StaticFS("/", http.FS(frontendStatic))
 	r.Group("/user_static", cacheMiddleware).Static("/", userStaticPath)
 
-	if *cfg.Storage.LocalFS.HttpfsIsEnable && cfg.Storage.LocalFS.IsEnabled {
+	if cfg.Storage.LocalFS.HttpfsIsEnable != nil && *cfg.Storage.LocalFS.HttpfsIsEnable && cfg.Storage.LocalFS.IsEnabled {
 		r.StaticFS(cfg.Storage.LocalFS.SavePath, http.Dir(cfg.Storage.LocalFS.SavePath))
 		r.OPTIONS(cfg.Storage.LocalFS.SavePath+"/*filepath", func(c *gin.Context) {
 			c.Status(http.StatusNoContent)
@@ -153,6 +153,7 @@ func registerStaticFiles(r *gin.Engine, frontendFiles embed.FS, appContainer *ap
 		if contentType != "" {
 			c.Header("Content-Type", contentType)
 		}
+		middleware.SetAttachmentSecurityHeaders(c, contentType)
 		// 设置强缓存，缓存一年
 		// Set strong cache for one year
 		c.Header("Cache-Control", "public, s-maxage=31536000, max-age=31536000, must-revalidate")

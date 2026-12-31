@@ -33,6 +33,7 @@ type FolderService interface {
 	EnsurePathFID(ctx context.Context, uid int64, vaultID int64, path string) (int64, error)
 	CleanupEmptyAncestors(ctx context.Context, uid int64, vaultID int64, resourcePath string) error
 	SyncResourceFID(ctx context.Context, uid int64, vaultID int64, noteIDs []int64, fileIDs []int64) error
+	IsStaleRevive(ctx context.Context, uid int64, vault string, pathHash string, mtime int64) (bool, error)
 	GetTree(ctx context.Context, uid int64, params *dto.FolderTreeRequest) (*dto.FolderTreeResponse, error)
 	CleanDuplicateFolders(ctx context.Context, uid int64, vaultID int64) error
 	WithClient(clientType, clientName, clientVersion string) FolderService
@@ -173,6 +174,25 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 	return s.domainToDTO(f), nil
 }
 
+// IsStaleRevive reports whether a client-reported folder would be a stale
+// revive of a soft-deleted (tombstone) record, using the same mtime rule as notes/files.
+func (s *folderService) IsStaleRevive(ctx context.Context, uid int64, vault string, pathHash string, mtime int64) (bool, error) {
+	vaultID, err := s.vaultService.MustGetID(ctx, uid, vault)
+	if err != nil {
+		return false, err
+	}
+
+	f, err := s.folderRepo.GetByPathHash(ctx, pathHash, vaultID, uid)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	return f.Action == domain.FolderActionDelete && isStaleRevive(mtime, 0, f.UpdatedTimestamp), nil
+}
+
 func (s *folderService) Delete(ctx context.Context, uid int64, params *dto.FolderDeleteRequest) (*dto.FolderDTO, error) {
 	// Use VaultService.MustGetID to retrieve VaultID // 使用 VaultService.MustGetID 获取 VaultID
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
@@ -191,9 +211,15 @@ func (s *folderService) Delete(ctx context.Context, uid int64, params *dto.Folde
 	f, err := s.folderRepo.GetByPathHash(ctx, params.PathHash, vaultID, uid)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, code.ErrorFolderNotFound
+			return &dto.FolderDTO{Path: params.Path, PathHash: params.PathHash, Unchanged: true}, nil
 		}
 		return nil, code.ErrorFolderGetFailed.WithDetails(err.Error())
+	}
+
+	if f.Action == domain.FolderActionDelete {
+		res := s.domainToDTO(f)
+		res.Unchanged = true
+		return res, nil
 	}
 
 	// Update to deleted status

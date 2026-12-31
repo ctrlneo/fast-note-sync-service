@@ -3,6 +3,11 @@ services:
     image: ghcr.io/ctrlneo/fast-note-sync-service:latest
     container_name: fast-note-sync-service
     restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
     security_opt:
       - no-new-privileges:true
     ports:

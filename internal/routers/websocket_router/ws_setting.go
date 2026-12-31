@@ -39,6 +39,17 @@ func (h *SettingWSHandler) SettingModify(c *pkgapp.WebsocketClient, msg *pkgapp.
 		return
 	}
 
+	// Silently ignore OS junk files with LastTime: 0 Ack without advancing the sync cursor.
+	// 静默忽略系统垃圾文件并回 LastTime: 0 的 Ack，不推进同步游标。
+	if h.rejectsSystemJunk(params.Path) {
+		h.logSystemJunkIgnored(c, "SettingModify", params.Path)
+		c.ToResponse(code.Success.WithData(dto.SettingModifyAckMessage{
+			Path:     params.Path,
+			PathHash: params.PathHash,
+		}).WithVault(params.Vault).WithContext(params.Context), string(SettingModifyAck))
+		return
+	}
+
 	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingModify", params.Path, params.Vault)
@@ -105,6 +116,14 @@ func (h *SettingWSHandler) SettingModifyCheck(c *pkgapp.WebsocketClient, msg *pk
 	valid, errs := c.BindAndValidWithAction(msg.Type, msg.Data, params)
 	if !valid {
 		h.respondErrorWithData(c, code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()), errs, errs.MapsToString(), "websocket_router.setting.SettingModifyCheck.BindAndValid", msg)
+		return
+	}
+
+	// Silently return SuccessNoUpdate for OS junk files instead of asking the client to upload.
+	// 对系统垃圾文件静默返回 SuccessNoUpdate，不要求客户端上传。
+	if h.rejectsSystemJunk(params.Path) {
+		h.logSystemJunkIgnored(c, "SettingModifyCheck", params.Path)
+		c.ToResponse(code.SuccessNoUpdate.WithVault(params.Vault))
 		return
 	}
 
@@ -175,6 +194,10 @@ func (h *SettingWSHandler) SettingDelete(c *pkgapp.WebsocketClient, msg *pkgapp.
 		Path:     setting.Path,
 		PathHash: setting.PathHash,
 	}).WithVault(params.Vault).WithContext(params.Context), string(SettingDeleteAck))
+	// 记录不存在或已删除（幂等重复删除）：只回 Ack，不广播，避免向其他设备重复下发删除
+	if setting.Unchanged {
+		return
+	}
 	c.BroadcastResponse(code.Success.WithData(
 		dto.SettingSyncDeleteMessage{
 			Path:             setting.Path,
@@ -199,8 +222,7 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 	// 分批协议快速路径：totalBatches <= 1 时直接执行，无需缓存归集
 	// Fast path: totalBatches <= 1 means single batch, skip cache accumulation
 	if params.TotalBatches > 1 {
-		batchCtx := syncBatchClientContext(c, params.Vault, params.Context)
-		entry, created := syncBatchGetOrCreate(batchCtx, "setting", params.TotalBatches)
+		entry, created := syncBatchGetOrCreate(params.Context, "setting", params.TotalBatches)
 		if created {
 			// 观测用：若此 context+type 早已集齐并被清理，这里会是迟到重传重建的孤儿 entry
 			// （见同步流水线设计 §3.3 第 2 点），5min TTL 会自动回收，不做额外防护
@@ -252,7 +274,7 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 
 		// 全部批次到达：从缓存中提取数据，清理缓存，执行差量比对
 		// All batches received: extract from cache, delete cache, run differential sync
-		syncBatchDelete(batchCtx, "setting")
+		syncBatchDelete(params.Context, "setting")
 		allSettings := make([]dto.SettingSyncCheckRequest, 0, len(entry.Items))
 		for _, item := range entry.Items {
 			allSettings = append(allSettings, item.(dto.SettingSyncCheckRequest))
@@ -276,6 +298,9 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 }
 
 func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.SettingSyncRequest) {
+	// 新一轮同步取代本连接该类型的旧轮：清理旧轮残留的下行分页条目
+	// A new round supersedes this connection's old rounds of the same type: drop their entries.
+	syncDownloadDropStale(connDone(c), "setting", params.Context)
 	ctx := c.ContextWithClient()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingSync", "", params.Vault)
@@ -318,7 +343,7 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 	// Handle settings deleted by client
 	// 处理客户端删除的配置
 	if len(params.DelSettings) > 0 {
-		hasWritePermission := pkgapp.VerifyPermissions(c.Scope, "ws", c.ClientType(), "config_w")
+		hasWritePermission := pkgapp.VerifyPermissions(c.GetScope(), "ws", c.ClientType(), "config_w")
 
 		for _, delSetting := range params.DelSettings {
 
@@ -355,6 +380,10 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 
 				// 记录客户端已主动删除的 PathHash,避免重复下发
 				cDelSettingsKeys[delSetting.PathHash] = struct{}{}
+				// 与单条删除入口一致：幂等删除只保留排除记录，不重复广播。
+				if setting.Unchanged {
+					continue
+				}
 				// Broadcast deletion to other clients
 				// 将删除消息广播给其他客户端
 				c.BroadcastResponse(code.Success.WithData(
@@ -362,22 +391,9 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 						Path: setting.Path,
 					},
 				).WithVault(params.Vault), true, SettingSyncDelete)
-			} else if hasWritePermission {
-				h.App.Logger().Debug("websocket_router.setting.SettingSync.SettingService.Get check failed (not found or already deleted), broadcasting delete anyway",
-					zap.String(logger.FieldTraceID, c.TraceID),
-					zap.String("pathHash", delSetting.PathHash))
-
-				// Record PathHash
-				// 记录 PathHash
+			} else {
+				// 不存在或已删除：仍排除客户端主动删除的路径，但不向其他端广播。
 				cDelSettingsKeys[delSetting.PathHash] = struct{}{}
-
-				// Broadcast deletion with available info (Path)
-				// 使用现有信息(Path)广播删除
-				c.BroadcastResponse(code.Success.WithData(
-					dto.SettingSyncDeleteMessage{
-						Path: delSetting.Path,
-					},
-				).WithVault(params.Vault), true, SettingSyncDelete)
 			}
 
 		}
@@ -501,6 +517,11 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 						// 将消息添加到队列而非立即发送
 						// 服务端文件 mtime 小于链接端文件 mtime，则通知连接端更新
 						// 将消息添加到队列而非立即发送
+						// Skip system junk files when enabled; server-newer delivery above is untouched.
+						// 开关开启时跳过系统垃圾文件上传请求；上方服务端较新下发不受影响。
+						if !h.requestUpload(s.Path) {
+							continue
+						}
 						messageQueue = append(messageQueue, dto.WSQueuedMessage{
 						Context: params.Context,
 							Action: SettingSyncNeedUpload,
@@ -552,9 +573,14 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 	// during query processing from being permanently missed on the next incremental sync.
 	// 使用查询前记录的 syncStartTime 作为 lastTime，防止查询处理期间的写入在下次增量同步时被永久遗漏。
 	lastTime = syncStartTime
-	hasWritePermission := pkgapp.VerifyPermissions(c.Scope, "ws", c.ClientType(), "config_w")
+	hasWritePermission := pkgapp.VerifyPermissions(c.GetScope(), "ws", c.ClientType(), "config_w")
 	for pathHash := range cSettingsKeys {
 		s := cSettings[pathHash]
+		// Do not ask the client to upload OS junk files when filtering is enabled.
+		// 开启过滤时不要求客户端上传系统垃圾文件。
+		if !h.requestUpload(s.Path) {
+			continue
+		}
 		// Add message to queue instead of sending immediately
 		// 将消息添加到队列而非立即发送
 		if hasWritePermission {
@@ -572,19 +598,11 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 		}
 	}
 
-	// Send SettingSyncEnd message
-	// 发送 SettingSyncEnd 消息
-	c.ToResponse(code.Success.WithData(
-		dto.SettingSyncEndMessage{
-			LastTime:           lastTime,
-			NeedUploadCount:    needUploadCount,
-			NeedModifyCount:    needModifyCount,
-			NeedSyncMtimeCount: needSyncMtimeCount,
-			NeedDeleteCount:    needDeleteCount,
-		},
-	).WithVault(params.Vault).WithContext(params.Context), SettingSyncEnd)
-
-	// 在 End 消息后，启动受控分页发送流程
+	// 先登记分页队列，再发结束消息：客户端收到结束消息会立刻回首个分页确认，
+	// 开启并行处理时该确认可能抢在登记之前到达，被当作找不到队列丢弃，本轮下载就此卡住。
+	// Register the paged queue before sending the End message: the client acks the first page
+	// as soon as End arrives, and with parallel dispatch that ack could land before the queue
+	// was stored, be dropped as "entry not found" and stall the whole download round.
 	if len(messageQueue) > 0 {
 		pageSize := h.App.Config().App.SyncDownChunkNum
 		if pageSize <= 0 {
@@ -605,9 +623,22 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 			PageSize:     pageSize,
 			Window:       window,
 		}
+		entry.ConnDone = connDone(c)
 		syncDownloadStoreForClient(c, params.Context, "setting", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
+
+	// Send SettingSyncEnd message
+	// 发送 SettingSyncEnd 消息
+	c.ToResponse(code.Success.WithData(
+		dto.SettingSyncEndMessage{
+			LastTime:           lastTime,
+			NeedUploadCount:    needUploadCount,
+			NeedModifyCount:    needModifyCount,
+			NeedSyncMtimeCount: needSyncMtimeCount,
+			NeedDeleteCount:    needDeleteCount,
+		},
+	).WithVault(params.Vault).WithContext(params.Context), SettingSyncEnd)
 }
 
 // SettingSyncPageAck handles WebSocket messages for client page ACK
@@ -622,9 +653,7 @@ func (h *SettingWSHandler) SettingSyncPageAck(c *pkgapp.WebsocketClient, msg *pk
 
 	entry, ok := syncDownloadGetForClient(c, params.Context, "setting")
 	if !ok {
-		h.App.Logger().Warn("SettingSyncPageAck: sync download entry not found",
-			zap.String(logger.FieldTraceID, c.TraceID),
-			zap.String("context", params.Context))
+		handleSyncPageAckNotFound(h.App.Logger(), "SettingSyncPageAck", c.TraceID, params.Context)
 		return
 	}
 

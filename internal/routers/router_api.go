@@ -21,7 +21,8 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 		api.Use(middleware.AppInfoWithConfig(app.Name, appContainer.Version().Version))
 		api.Use(middleware.TraceMiddlewareWithConfig(*cfg.Tracer.Enabled, cfg.Tracer.Header)) // Trace ID middleware
 		// Trace ID 中间件
-		api.Use(middleware.RateLimiter(methodLimiters))
+		api.Use(middleware.RateLimiter(newMethodLimiters()))
+		api.Use(middleware.FailureRateLimiter(newGlobalLimiters()))
 
 		// MCP routes
 		registerMCPRoutes(api, appContainer, wss)

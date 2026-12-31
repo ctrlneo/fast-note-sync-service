@@ -11,8 +11,8 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
-func cacheKey(conf *Config) string {
-	return conf.AccessKeyID + ":" + conf.AccessKeySecret + ":" + conf.Region
+func cacheKey(conf *Config) Config {
+	return *conf
 }
 
 type Config struct {
@@ -31,12 +31,14 @@ type S3 struct {
 
 var (
 	clientsMu sync.RWMutex
-	clients   = make(map[string]*S3)
+	clients   = make(map[Config]*S3)
 )
 
 const maxCachedClients = 128
 
 func NewClient(conf *Config) (*S3, error) {
+	snapshot := *conf
+	conf = &snapshot
 	var region = conf.Region
 	var accessKeyId = conf.AccessKeyID
 	var accessKeySecret = conf.AccessKeySecret

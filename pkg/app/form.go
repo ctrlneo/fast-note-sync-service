@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	ut "github.com/go-playground/universal-translator"
 	"github.com/go-playground/validator/v10"
 	"github.com/haierkeys/fast-note-sync-service/pkg/json"
@@ -86,10 +87,41 @@ func (v ValidErrors) MapsToString() string {
 	return string(re)
 }
 
+// bindableBodyContentType reports whether the request carries a body whose declared
+// Content-Type the current binder will actually parse.
+func bindableBodyContentType(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return true
+	}
+	if c.Request.ContentLength == 0 {
+		return true
+	}
+	switch c.ContentType() {
+	case binding.MIMEJSON,
+		binding.MIMEXML, binding.MIMEXML2,
+		binding.MIMEPROTOBUF,
+		binding.MIMEMSGPACK, binding.MIMEMSGPACK2,
+		binding.MIMEYAML,
+		binding.MIMETOML,
+		binding.MIMEPOSTForm,
+		binding.MIMEMultipartPOSTForm:
+		return true
+	}
+	return false
+}
+
 // BindAndValid bind request parameters and perform validation, supporting multiple languages
 // BindAndValid 绑定请求参数并进行验证，支持多语言
 func BindAndValid(c *gin.Context, obj interface{}) (bool, ValidErrors) {
 	var errs ValidErrors
+
+	if !bindableBodyContentType(c) {
+		errs = append(errs, &ValidError{
+			Key:     "Content-Type",
+			Message: "unsupported Content-Type for request body, use application/json (#kvpac-suxu2)",
+		})
+		return false, errs
+	}
 
 	if c.Request != nil && c.Request.Body != nil && strings.Contains(c.ContentType(), "application/json") {
 		if _, alreadyOversized := c.Request.Body.(*oversizedBodyReader); !alreadyOversized {

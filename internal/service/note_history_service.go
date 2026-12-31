@@ -14,6 +14,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/events"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	pkgdiff "github.com/haierkeys/fast-note-sync-service/pkg/diff"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/sergi/go-diff/diffmatchpatch"
@@ -230,6 +231,11 @@ func (s *noteHistoryService) ProcessDelay(ctx context.Context, noteID int64, uid
 	}
 
 	if note.Content == note.ContentLastSnapshot {
+		// Sync snapshot hash when content is unchanged (e.g. empty note where EncodeHash32("") == "0")
+		// to prevent repeated re-scheduling on startup (#499).
+		if note.ContentHash != note.ContentLastSnapshotHash {
+			return s.noteRepo.UpdateSnapshot(ctx, note.Content, note.ContentHash, note.Version, note.ID, uid)
+		}
 		return nil
 	}
 
@@ -252,7 +258,7 @@ func (s *noteHistoryService) ProcessDelay(ctx context.Context, noteID int64, uid
 		content2 := s.ensureValidUTF8(note.Content)
 
 		diffs := dmp.DiffMain(content1, content2, false)
-		patchText = dmp.PatchToText(dmp.PatchMake(content1, diffs))
+		patchText = pkgdiff.PatchText(dmp, content1, diffs)
 	}()
 
 	if patchText == "" && note.Content != note.ContentLastSnapshot {
@@ -379,6 +385,8 @@ func (s *noteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, 
 	note.Mtime = timex.Now().UnixMilli()
 	note.Action = domain.NoteActionModify
 	note.Rename = 0
+	// Recompute Size after restoring history so listings and MCP report accurate size (#360).
+	note.Size = int64(len(restoredContent))
 
 	// 6. Update note
 	// 6. 更新笔记

@@ -106,5 +106,9 @@ func NewMCPServer(appContainer *app.App, wss *pkgapp.WebsocketServer) *mcpsrv.MC
 	// Vault Tools
 	registerVaultTools(srv, appContainer)
 
+	// Knowledge-query tools: search, link-graph integrity, tags, recency,
+	// folder listing and vault statistics.
+	registerSearchTools(srv, appContainer)
+
 	return srv
 }

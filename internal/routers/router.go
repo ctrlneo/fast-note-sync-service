@@ -2,6 +2,7 @@ package routers
 
 import (
 	"embed"
+	"net"
 	"net/http"
 	"time"
 
@@ -14,46 +15,68 @@ import (
 	"github.com/gin-gonic/gin"
 	ut "github.com/go-playground/universal-translator"
 	"github.com/lxzan/gws"
+	"go.uber.org/zap"
 )
 
-var methodLimiters = limiter.NewMethodLimiter().AddBuckets(
-	limiter.BucketRule{
-		Key:          "/auth",
-		FillInterval: time.Second,
-		Capacity:     10,
-		Quantum:      10,
-	},
-	limiter.BucketRule{
-		Key:          "/api/user/login",
-		FillInterval: time.Second,
-		Capacity:     5,
-		Quantum:      1,
-	},
-	limiter.BucketRule{
-		Key:          "/api/user/register",
-		FillInterval: 10 * time.Second,
-		Capacity:     5,
-		Quantum:      1,
-	},
-	limiter.BucketRule{
-		Key:          "/api/user/sync",
-		FillInterval: time.Second,
-		Capacity:     20,
-		Quantum:      2,
-	},
-	limiter.BucketRule{
-		Key:          "/api/share/verify",
-		FillInterval: time.Second,
-		Capacity:     10,
-		Quantum:      1,
-	},
-	limiter.BucketRule{
-		Key:          "/api/share/note",
-		FillInterval: time.Second,
-		Capacity:     10,
-		Quantum:      1,
-	},
-)
+func newMethodLimiters() limiter.Face {
+	return limiter.NewMethodLimiter().AddBuckets(
+		limiter.BucketRule{
+			Key:          "/auth",
+			FillInterval: time.Second,
+			Capacity:     10,
+			Quantum:      10,
+		},
+		limiter.BucketRule{
+			Key:          "/api/user/login",
+			PerClient:    true,
+			FillInterval: time.Second,
+			Capacity:     5,
+			Quantum:      1,
+		},
+		limiter.BucketRule{
+			Key:          "/api/user/register",
+			PerClient:    true,
+			FillInterval: 10 * time.Second,
+			Capacity:     5,
+			Quantum:      1,
+		},
+		limiter.BucketRule{
+			Key:          "/api/user/sync",
+			FillInterval: time.Second,
+			Capacity:     20,
+			Quantum:      2,
+		},
+		limiter.BucketRule{
+			Key:          "/api/share/verify",
+			FillInterval: time.Second,
+			Capacity:     10,
+			Quantum:      1,
+		},
+		limiter.BucketRule{
+			Key:          "/api/share/note",
+			FillInterval: time.Second,
+			Capacity:     10,
+			Quantum:      1,
+		},
+	)
+}
+
+func newGlobalLimiters() limiter.Face {
+	return limiter.NewMethodLimiter().AddBuckets(
+		limiter.BucketRule{
+			Key:          "/api/user/login",
+			FillInterval: time.Second,
+			Capacity:     50,
+			Quantum:      50,
+		},
+	)
+}
+
+var methodLimiters = newMethodLimiters()
+
+// globalLimiters caps aggregate failed login rate across all clients (50/s)
+// to defend against distributed credential stuffing without penalizing successful logins.
+var globalLimiters = newGlobalLimiters()
 
 func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalTranslator) *gin.Engine {
 
@@ -101,8 +124,7 @@ func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalT
 	// 初始化 WebSocket 路由
 	initWebSocketRoutes(wss, appContainer)
 
-	r := gin.New()
-	applyTrustedProxies(r, cfg.Server.TrustedProxies)
+	r := newRouterEngine(cfg.Server.TrustedProxies, appContainer.Logger())
 	r.Use(middleware.ProxyWithOptions(cfg.Server.TrustedProxies, cfg.Cloudflare.Enabled))
 	r.Use(middleware.Cors(cfg.Server.CORSAllowedOrigins, cfg.Server.ExtApiUrl))
 	if len(cfg.Server.CustomResponseHeaders) > 0 {
@@ -138,18 +160,34 @@ func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalT
 	return r
 }
 
-func applyTrustedProxies(r *gin.Engine, trustedProxies []string) {
+// newRouterEngine trusts forwarding headers only from the configured reverse proxies.
+// Invalid entries (neither IP nor CIDR) are skipped with a warning instead of aborting startup.
+func newRouterEngine(trustedProxies []string, logger *zap.Logger) *gin.Engine {
 	if len(trustedProxies) == 0 {
-		_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
-		return
+		trustedProxies = []string{"127.0.0.1", "::1"}
 	}
-	_ = r.SetTrustedProxies(trustedProxies)
+	valid := make([]string, 0, len(trustedProxies))
+	for _, proxy := range trustedProxies {
+		if net.ParseIP(proxy) == nil {
+			if _, _, err := net.ParseCIDR(proxy); err != nil {
+				if logger != nil {
+					logger.Warn("server.trusted-proxies: invalid entry ignored (expect IP or CIDR)", zap.String("entry", proxy))
+				}
+				continue
+			}
+		}
+		valid = append(valid, proxy)
+	}
+	r := gin.New()
+	if err := r.SetTrustedProxies(valid); err != nil {
+		panic(err)
+	}
+	return r
 }
 
 func NewWebGuiRouter(frontendFiles embed.FS, appContainer *app.App) *gin.Engine {
 	cfg := appContainer.Config()
-	r := gin.New()
-	applyTrustedProxies(r, cfg.Server.TrustedProxies)
+	r := newRouterEngine(cfg.Server.TrustedProxies, appContainer.Logger())
 	r.Use(middleware.ProxyWithOptions(cfg.Server.TrustedProxies, cfg.Cloudflare.Enabled))
 	r.Use(middleware.Cors(cfg.Server.CORSAllowedOrigins, cfg.Server.ExtApiUrl))
 	if len(cfg.Server.CustomResponseHeaders) > 0 {
@@ -166,8 +204,7 @@ func NewWebGuiRouter(frontendFiles embed.FS, appContainer *app.App) *gin.Engine 
 
 func NewShareRouter(frontendFiles embed.FS, appContainer *app.App) *gin.Engine {
 	cfg := appContainer.Config()
-	r := gin.New()
-	applyTrustedProxies(r, cfg.Server.TrustedProxies)
+	r := newRouterEngine(cfg.Server.TrustedProxies, appContainer.Logger())
 	r.Use(middleware.ProxyWithOptions(cfg.Server.TrustedProxies, cfg.Cloudflare.Enabled))
 	r.Use(middleware.Cors(cfg.Server.CORSAllowedOrigins, cfg.Server.ExtApiUrl))
 	if len(cfg.Server.CustomResponseHeaders) > 0 {

@@ -24,8 +24,8 @@ func validateAccountID(accountID string) error {
 	return nil
 }
 
-func cacheKey(conf *Config) string {
-	return conf.AccessKeyID + ":" + conf.AccessKeySecret + ":" + conf.AccountID
+func cacheKey(conf *Config) Config {
+	return *conf
 }
 
 type Config struct {
@@ -44,12 +44,14 @@ type R2 struct {
 
 var (
 	clientsMu sync.RWMutex
-	clients   = make(map[string]*R2)
+	clients   = make(map[Config]*R2)
 )
 
 const maxCachedClients = 128
 
 func NewClient(conf *Config) (*R2, error) {
+	snapshot := *conf
+	conf = &snapshot
 	var accountId = conf.AccountID
 	var accessKeyId = conf.AccessKeyID
 	var accessKeySecret = conf.AccessKeySecret

@@ -12,8 +12,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-func cacheKey(conf *Config) string {
-	return conf.AccessKeyID + ":" + conf.AccessKeySecret + ":" + conf.Endpoint + ":" + conf.Region
+func cacheKey(conf *Config) Config {
+	return *conf
 }
 
 type Config struct {
@@ -33,12 +33,14 @@ type MinIO struct {
 
 var (
 	clientsMu sync.RWMutex
-	clients   = make(map[string]*MinIO)
+	clients   = make(map[Config]*MinIO)
 )
 
 const maxCachedClients = 128
 
 func NewClient(conf *Config) (*MinIO, error) {
+	snapshot := *conf
+	conf = &snapshot
 	if err := util.ValidateOutboundURL(conf.Endpoint, []string{"http", "https"}); err != nil {
 		return nil, errors.Wrap(err, "minio")
 	}

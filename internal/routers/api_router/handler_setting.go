@@ -150,6 +150,11 @@ func (h *SettingHandler) Delete(c *gin.Context) {
 	}
 
 	response.ToResponse(code.Success)
+
+	if res.Unchanged {
+		return
+	}
+
 	h.WSS.BroadcastToUser(uid, code.Success.WithData(dto.SettingSyncDeleteMessage{
 		Path:             res.Path,
 		PathHash:         res.PathHash,

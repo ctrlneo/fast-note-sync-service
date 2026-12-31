@@ -190,10 +190,17 @@ func (s *gitSyncService) GetConfig(ctx context.Context, uid int64, vaultID int64
 	return s.domainToDTO(conf), nil
 }
 
+func (s *gitSyncService) allowedPrivateHosts() []string {
+	if s == nil || s.gitConf == nil {
+		return nil
+	}
+	return s.gitConf.AllowedPrivateHosts
+}
+
 func (s *gitSyncService) UpdateConfig(ctx context.Context, uid int64, params *dto.GitSyncConfigRequest) (*dto.GitSyncConfigDTO, error) {
 	// Validate Repository URL security and format
 	// 验证仓库 URL 的安全性和格式
-	if err := validateRepoURL(params.RepoURL); err != nil {
+	if err := validateRepoURL(params.RepoURL, s.allowedPrivateHosts()); err != nil {
 		return nil, err
 	}
 
@@ -281,9 +288,10 @@ func (s *gitSyncService) DeleteConfig(ctx context.Context, uid int64, id int64) 
 func (s *gitSyncService) Validate(ctx context.Context, params *dto.GitSyncValidateRequest) error {
 	ensureSafeGitHTTPTransport()
 
+	allowed := s.allowedPrivateHosts()
 	// Validate Repository URL security and format
 	// 验证仓库 URL 的安全性和格式
-	if err := validateRepoURL(params.RepoURL); err != nil {
+	if err := validateRepoURL(params.RepoURL, allowed); err != nil {
 		return err
 	}
 
@@ -303,7 +311,8 @@ func (s *gitSyncService) Validate(ctx context.Context, params *dto.GitSyncValida
 		URLs: []string{params.RepoURL},
 	})
 
-	refs, err := rem.List(&git.ListOptions{
+	listCtx := util.WithAllowedPrivateHosts(ctx, allowed)
+	refs, err := rem.ListContext(listCtx, &git.ListOptions{
 		Auth: auth,
 	})
 	if err != nil {
@@ -333,16 +342,15 @@ func (s *gitSyncService) Validate(ctx context.Context, params *dto.GitSyncValida
 	return nil
 }
 
-// validateRepoURL validates git repository URL format, protocol, and destination host against SSRF
-// validateRepoURL 校验 git 仓库 URL 格式、协议和目标主机，防止 file:// 及私网/元数据 SSRF 漏洞
-func validateRepoURL(rawURL string) error {
+// validateRepoURL validates git repository URL format, protocol, and destination host against SSRF.
+// allowedPrivateHosts lists private hosts (hostname, IP, or CIDR) that admin explicitly allows.
+func validateRepoURL(rawURL string, allowedPrivateHosts []string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return code.ErrorGitSyncValidateFailed.WithDetails("repository URL is empty")
 	}
 
 	// 1. Check if it is scp-like SSH format (e.g., git@github.com:org/repo.git) and validate host against SSRF
-	// 1. 检查是否为 scp-like SSH 格式 (例如 git@github.com:org/repo.git)，同时校验主机防 SSRF
 	if strings.Contains(rawURL, "@") && strings.Contains(rawURL, ":") && !strings.Contains(rawURL, "://") {
 		atIdx := strings.Index(rawURL, "@")
 		rest := rawURL[atIdx+1:]
@@ -351,14 +359,13 @@ func validateRepoURL(rawURL string) error {
 			return code.ErrorGitSyncValidateFailed.WithDetails("invalid SCP repository URL format")
 		}
 		host := strings.Trim(rest[:colonIdx], "[]")
-		if err := util.ValidateOutboundHost(host); err != nil {
-			return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL: " + err.Error())
+		if err := util.ValidateOutboundHostWithAllowed(host, allowedPrivateHosts); err != nil {
+			return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL, an admin can allow the host with git.allowed-private-hosts in the server config: " + err.Error())
 		}
 		return nil
 	}
 
 	// 2. Parse URL standard way
-	// 2. 使用标准方式解析 URL
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return code.ErrorGitSyncValidateFailed.WithDetails("invalid repository URL format")
@@ -381,13 +388,12 @@ func validateRepoURL(rawURL string) error {
 	}
 
 	// 3. Enforce SSRF host/IP protection for ALL allowed protocols (http/https/ssh/git)
-	// 3. 对所有允许的协议强制执行 SSRF 主机与私网/元数据 IP 校验（DNS 失败默认拒绝）
 	host := u.Hostname()
 	if host == "" {
 		return code.ErrorGitSyncValidateFailed.WithDetails("invalid hostname in repository URL")
 	}
-	if err := util.ValidateOutboundHost(host); err != nil {
-		return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL: " + err.Error())
+	if err := util.ValidateOutboundHostWithAllowed(host, allowedPrivateHosts); err != nil {
+		return code.ErrorGitSyncValidateFailed.WithDetails("private network access not allowed for repository URL, an admin can allow the host with git.allowed-private-hosts in the server config: " + err.Error())
 	}
 
 	return nil
@@ -577,8 +583,15 @@ func (s *gitSyncService) getUserWorkspacePath(uid int64) string {
 	return filepath.Join("storage", "git_workspace", fmt.Sprintf("%d", uid))
 }
 
+// The repository uses a strict millisecond comparison. Replay the first
+// millisecond so an edit made while reading a page is not skipped (#474).
+func gitSyncCursor(start time.Time) time.Time {
+	return start.Truncate(time.Millisecond).Add(-time.Millisecond)
+}
+
 func (s *gitSyncService) syncTask(ctx context.Context, conf *domain.GitSyncConfig) {
 	startTime := time.Now()
+	syncCursor := gitSyncCursor(startTime)
 	s.logger.Info("Starting Git sync task", zap.Int64("configId", conf.ID), zap.Int64("uid", conf.UID))
 
 	// Record status before running to recover if there are no changes
@@ -620,7 +633,7 @@ func (s *gitSyncService) syncTask(ctx context.Context, conf *domain.GitSyncConfi
 		s.logger.Info("Git sync task success", zap.Int64("configId", conf.ID))
 		finalStatus = domain.GitSyncStatusSuccess
 		message = "Sync completed at " + endTime.Format("2006-01-02 15:04:05")
-		conf.LastSyncTime = &endTime
+		conf.LastSyncTime = &syncCursor
 	}
 
 	// Update Config Final Status
@@ -685,6 +698,11 @@ func (s *gitSyncService) scheduleGC() {
 }
 
 func (s *gitSyncService) doSync(ctx context.Context, conf *domain.GitSyncConfig) error {
+	allowed := s.allowedPrivateHosts()
+	if err := validateRepoURL(conf.RepoURL, allowed); err != nil {
+		return err
+	}
+	gitCtx := util.WithAllowedPrivateHosts(ctx, allowed)
 	wsPath := s.getWorkspacePath(conf.UID, conf.ID)
 	auth := &githttp.BasicAuth{
 		Username: conf.Username,
@@ -698,7 +716,7 @@ func (s *gitSyncService) doSync(ctx context.Context, conf *domain.GitSyncConfig)
 	if _, err := os.Stat(filepath.Join(wsPath, ".git")); os.IsNotExist(err) {
 		s.logger.Info("Initializing local git repo", zap.String("path", wsPath))
 		_ = os.RemoveAll(wsPath)
-		r, err = git.PlainClone(wsPath, false, &git.CloneOptions{
+		r, err = git.PlainCloneContext(gitCtx, wsPath, false, &git.CloneOptions{
 			URL:           conf.RepoURL,
 			Auth:          auth,
 			ReferenceName: plumbing.NewBranchReferenceName(conf.Branch),
@@ -739,7 +757,7 @@ func (s *gitSyncService) doSync(ctx context.Context, conf *domain.GitSyncConfig)
 
 	// 2. Pull latest // 2. 拉取最新变更
 	s.logger.Info("Pulling latest changes", zap.Int64("configId", conf.ID))
-	err = wt.Pull(&git.PullOptions{
+	err = wt.PullContext(gitCtx, &git.PullOptions{
 		Auth:          auth,
 		ReferenceName: plumbing.NewBranchReferenceName(conf.Branch),
 		SingleBranch:  true,
@@ -801,7 +819,7 @@ func (s *gitSyncService) doSync(ctx context.Context, conf *domain.GitSyncConfig)
 	}
 
 	s.logger.Info("Pushing changes", zap.Int64("configId", conf.ID))
-	err = r.Push(&git.PushOptions{
+	err = r.PushContext(gitCtx, &git.PushOptions{
 		Auth: auth,
 	})
 	if err != nil {

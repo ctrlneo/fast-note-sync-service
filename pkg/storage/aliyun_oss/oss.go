@@ -11,8 +11,8 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 )
 
-func cacheKey(conf *Config) string {
-	return conf.AccessKeyID + ":" + conf.AccessKeySecret + ":" + conf.Endpoint + ":" + conf.Region
+func cacheKey(conf *Config) Config {
+	return *conf
 }
 
 type Config struct {
@@ -31,12 +31,14 @@ type OSS struct {
 
 var (
 	clientsMu sync.RWMutex
-	clients   = make(map[string]*OSS)
+	clients   = make(map[Config]*OSS)
 )
 
 const maxCachedClients = 128
 
 func NewClient(conf *Config) (*OSS, error) {
+	snapshot := *conf
+	conf = &snapshot
 	if conf.Endpoint != "" {
 		if err := util.ValidateOutboundURL(conf.Endpoint, []string{"http", "https"}); err != nil {
 			return nil, err

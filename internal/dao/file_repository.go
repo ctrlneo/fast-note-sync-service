@@ -209,6 +209,44 @@ func (r *fileRepository) ListByPathHash(ctx context.Context, pathHash string, va
 	return list, nil
 }
 
+// ListByPathsMeta batch-queries file metadata keyed by path (all statuses included).
+// For duplicate rows of one path the one with the latest updated_timestamp wins.
+// Chunked (500 per IN query) to stay below SQLite's parameter limit; used to diff
+// out-of-window entries in incremental sync without reading file bytes.
+// ListByPathsMeta 以路径为键批量获取文件元数据（含所有状态），同一路径多行时保留
+// updated_timestamp 最新的一条。每批 500 条分块查询以避开 SQLite 参数上限；用于
+// 增量同步窗口外条目的比对，不读文件内容。
+func (r *fileRepository) ListByPathsMeta(ctx context.Context, paths []string, vaultID, uid int64) (map[string]*domain.File, error) {
+	result := make(map[string]*domain.File, len(paths))
+	if len(paths) == 0 {
+		return result, nil
+	}
+
+	u := r.file(uid).File
+	const chunkSize = 500
+	for start := 0; start < len(paths); start += chunkSize {
+		end := start + chunkSize
+		if end > len(paths) {
+			end = len(paths)
+		}
+		ms, err := u.WithContext(ctx).Where(
+			u.VaultID.Eq(vaultID),
+			u.Path.In(paths[start:end]...),
+		).Order(u.UpdatedTimestamp.Desc()).Find()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range ms {
+			// 同一路径的历史重复行保留 UpdatedTimestamp 最新的一条。
+			// Keep the latest metadata row for each path.
+			if _, ok := result[m.Path]; !ok {
+				result[m.Path] = r.toDomain(m, uid)
+			}
+		}
+	}
+	return result, nil
+}
+
 // GetByPath retrieves file by path
 // GetByPath 根据路径获取文件
 func (r *fileRepository) GetByPath(ctx context.Context, path string, vaultID, uid int64) (*domain.File, error) {
@@ -313,9 +351,11 @@ func (r *fileRepository) Update(ctx context.Context, file *domain.File, uid int6
 		tempSavePath := m.SavePath
 		m.SavePath = "" // 不在数据库中更新路径
 
-		// If a new temporary path is provided, move it to the fixed file.dat
-		// 如果提供了新的临时路径，则移动到固定的 file.dat
-		if tempSavePath != "" {
+		// Deletion only writes a tombstone; the filled SavePath may point to a missing file.
+		// 删除只写墓碑；回填的 SavePath 对应的存储文件可能已丢失，不应尝试移动。
+		// Otherwise, move the provided temporary file into place and propagate any error.
+		// 其他更新仍将传入的临时文件移动到标准位置，并保留落盘错误。
+		if tempSavePath != "" && file.Action != domain.FileActionDelete {
 			folderPath := r.dao.GetFileFolderPath(uid, m.ID)
 			_ = os.MkdirAll(folderPath, 0755)
 			finalPath := filepath.Join(folderPath, "file.dat")

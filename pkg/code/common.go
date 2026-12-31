@@ -27,21 +27,22 @@ var (
 	ErrorAuthTokenScopeRestricted  = NewError(315)
 
 	// --- User Related (400-419) ---
-	ErrorUserRegister            = NewError(400)
-	ErrorUserLoginFailed         = NewError(401)
-	ErrorUserLoginPasswordFailed = NewError(402)
-	ErrorUserNotFound            = NewError(403)
-	ErrorUserAlreadyExists       = NewError(404)
-	ErrorUserEmailAlreadyExists  = NewError(405)
-	ErrorUserUsernameNotValid    = NewError(406)
-	ErrorPasswordNotValid        = NewError(407)
-	ErrorUserOldPasswordFailed   = NewError(408)
-	ErrorUserPasswordNotMatch    = NewError(409)
-	ErrorUserRegisterIsDisable   = NewError(410)
-	ErrorUserIsNotAdmin          = NewError(411)
-	ErrorUserLocalFSDisabled     = NewError(412)
-	ErrorUserUpdate              = NewError(413)
-	ErrorUserAdminBlock          = NewError(414)
+	ErrorUserRegister               = NewError(400)
+	ErrorUserLoginFailed            = NewError(401)
+	ErrorUserLoginPasswordFailed    = NewError(402)
+	ErrorUserNotFound               = NewError(403)
+	ErrorUserAlreadyExists          = NewError(404)
+	ErrorUserEmailAlreadyExists     = NewError(405)
+	ErrorUserUsernameNotValid       = NewError(406)
+	ErrorPasswordNotValid           = NewError(407)
+	ErrorUserOldPasswordFailed      = NewError(408)
+	ErrorUserPasswordNotMatch       = NewError(409)
+	ErrorUserRegisterIsDisable      = NewError(410)
+	ErrorUserIsNotAdmin             = NewError(411)
+	ErrorUserLocalFSDisabled        = NewError(412)
+	ErrorUserUpdate                 = NewError(413)
+	ErrorUserAdminBlock             = NewError(414)
+	ErrorUserPasswordLoginIsDisable = NewError(415)
 
 	// --- Vault Related (420-429) ---
 	ErrorVaultNotFound           = NewError(420)
@@ -74,6 +75,14 @@ var (
 	ErrorFolderDeleteFailed         = NewError(449)
 	ErrorFolderListFailed           = NewError(450)
 	ErrorFolderRenameFailed         = NewError(451)
+
+	// --- Optimistic Concurrency Control (452-454) ---
+	// Conditional writes: the caller supplied the revision it read and it is no longer
+	// current. The note is left untouched. // 条件写入：调用方提交的版本号已不是最新，笔记保持不变。
+	ErrorNoteRevisionConflict = NewError(452)
+	// The note is soft-deleted. Content mutations on a tombstone are rejected;
+	// revival must go through the explicit restore endpoint. // 笔记处于回收站：内容写入被拒绝，必须显式恢复。
+	ErrorNoteDeleted = NewError(453)
 
 	// --- File/Attachment Related (455-469) ---
 	ErrorFileNotFound              = NewError(455)
@@ -136,4 +145,7 @@ var (
 
 	// --- Sync Conflict Related (530-539) ---
 	ErrorSyncConflict = NewError(530)
+
+	// --- Stale Revive Related (531) ---
+	ErrorStaleReviveRejected = NewError(531)
 )

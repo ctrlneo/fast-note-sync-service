@@ -190,6 +190,7 @@ func (h *ShareHandler) FileGet(c *gin.Context) {
 	if contentType != "" {
 		c.Header("Content-Type", contentType)
 	}
+	middleware.SetAttachmentSecurityHeaders(c, contentType)
 	c.Header("Cache-Control", "private, no-cache, must-revalidate")
 	if etag != "" {
 		c.Header("ETag", etag)
@@ -477,14 +478,14 @@ func (h *ShareHandler) List(c *gin.Context) {
 	ctx := c.Request.Context()
 	pager := pkgapp.NewPager(c)
 
-	items, count, err := h.App.ShareService.ListShares(ctx, uid, params.SortBy, params.SortOrder, pager)
+	vaultsStr := h.contextVaults(c)
+	items, count, err := h.App.ShareService.ListShares(ctx, uid, params.SortBy, params.SortOrder, pager, vaultsStr)
 	if err != nil {
 		response.ToResponse(code.Failed.WithDetails(err.Error()))
 		return
 	}
 
 	baseUrl := h.getShareBaseUrl(c)
-	vaultsStr := h.contextVaults(c)
 	scopeStr := h.contextScope(c)
 	if vaultsStr != "" || scopeStr != "" {
 		filtered := make([]*dto.ShareListItem, 0, len(items))

@@ -92,7 +92,8 @@ type WebsocketClient struct {
 	clientPlatform      map[string]bool           // Client platform details; access via ClientPlatform()
 	clientVersion       string                    // Client version; access via ClientVersion()
 	offlineSyncStrategy string                    // Offline device sync strategy; access via OfflineSyncStrategy()
-	useProtobuf         bool                      // Whether to use protobuf protocol; access via UseProtobuf()
+	useProtobuf         bool                      // Whether outbound responses use protobuf; access via UseProtobuf()
+	acceptProtobuf      bool                      // Whether inbound pb frames are accepted; published before Authorization write (#542)
 	StartTime           timex.Time                // Connection start time // 连接开始时间
 	IsFirstSync         bool                      // Whether it's the first sync // 是否是第一次同步过
 	DiffMergePaths      map[string]DiffMergeEntry // File paths needing merging // 需要合并的文件路径，包含创建时间用于超时清理
@@ -151,11 +152,18 @@ func (c *WebsocketClient) OfflineSyncStrategy() string {
 	return c.offlineSyncStrategy
 }
 
-// UseProtobuf reports whether this connection negotiated the protobuf protocol.
+// UseProtobuf reports whether this connection negotiated outbound protobuf responses.
 func (c *WebsocketClient) UseProtobuf() bool {
 	c.infoMu.RLock()
 	defer c.infoMu.RUnlock()
 	return c.useProtobuf
+}
+
+// acceptsProtobuf reports whether inbound pb-prefixed frames are accepted on this connection.
+func (c *WebsocketClient) acceptsProtobuf() bool {
+	c.infoMu.RLock()
+	defer c.infoMu.RUnlock()
+	return c.acceptProtobuf || c.useProtobuf
 }
 
 // GetScope returns the client's current RBAC scope safely under concurrent policy updates.
@@ -246,13 +254,22 @@ func (c *WebsocketClient) setClientInfo(name, clientType, version string, platfo
 	c.clientPlatform = platform
 	c.offlineSyncStrategy = offlineSyncStrategy
 	c.useProtobuf = useProtobuf
+	c.acceptProtobuf = useProtobuf
 }
 
-// setUseProtobuf sets only the useProtobuf field, guarded by the same infoMu as setClientInfo.
+// setUseProtobuf sets outbound useProtobuf (and keeps inbound acceptance aligned), guarded by infoMu.
 func (c *WebsocketClient) setUseProtobuf(useProtobuf bool) {
 	c.infoMu.Lock()
 	defer c.infoMu.Unlock()
 	c.useProtobuf = useProtobuf
+	c.acceptProtobuf = useProtobuf
+}
+
+// setAcceptProtobuf publishes inbound pb acceptance before the auth response reaches the peer.
+func (c *WebsocketClient) setAcceptProtobuf(accept bool) {
+	c.infoMu.Lock()
+	defer c.infoMu.Unlock()
+	c.acceptProtobuf = accept
 }
 
 func (c *WebsocketClient) initContext(traceID string) {
@@ -322,7 +339,7 @@ func (c *WebsocketClient) BindAndValid(data []byte, obj any) (bool, ValidErrors)
 
 // BindAndValidWithAction decodes (Protobuf or JSON) and validates a WebSocket message payload.
 func (c *WebsocketClient) BindAndValidWithAction(action string, data []byte, obj any) (bool, ValidErrors) {
-	if c.UseProtobuf() && c.Server.ProtobufDecoder != nil {
+	if c.acceptsProtobuf() && c.Server.ProtobufDecoder != nil {
 		decoded, err := c.Server.ProtobufDecoder(action, data, obj)
 		if err != nil {
 			return false, ValidErrors{&ValidError{
@@ -469,7 +486,9 @@ func (c *WebsocketClient) ToResponse(code *code.Code, action ...string) {
 		if c.conn == nil {
 			return
 		}
-		if c.UseProtobuf() && c.Server != nil && c.Server.ProtobufEncoder != nil && actionType != "" {
+		// Keep the Authorization handshake frame as JSON text even if a parallel ClientInfo
+		// already enabled outbound protobuf.
+		if actionType != "Authorization" && c.UseProtobuf() && c.Server != nil && c.Server.ProtobufEncoder != nil && actionType != "" {
 			pbBytes, err := c.Server.ProtobufEncoder(actionType, &content)
 			if err == nil {
 				_ = c.writeMessage(gws.OpcodeBinary, pbBytes)
